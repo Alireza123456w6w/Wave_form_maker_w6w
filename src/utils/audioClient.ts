@@ -165,73 +165,206 @@ export function assetUrl(relPath: string): string {
 }
 
 /**
+ * Streams a PCM WAV File/Blob in small chunks via Blob.slice() so even 1-2GB WAV files
+ * decode without loading the whole file into memory at once.
+ */
+async function parseWavFileChunked(
+  file: File,
+  onProgress?: (pct: number) => void
+): Promise<{ samples: Int16Array; sampleRate: number; duration: number } | null> {
+  const headLen = Math.min(file.size, 65536);
+  if (headLen < 44) return null;
+  const headBuf = await file.slice(0, headLen).arrayBuffer();
+  const hView = new DataView(headBuf);
+  const tag = (off: number) =>
+    String.fromCharCode(
+      hView.getUint8(off),
+      hView.getUint8(off + 1),
+      hView.getUint8(off + 2),
+      hView.getUint8(off + 3)
+    );
+  if (tag(0) !== 'RIFF' || tag(8) !== 'WAVE') return null;
+
+  let pos = 12;
+  let audioFormat = 0;
+  let numChannels = 1;
+  let srcRate = 32000;
+  let bitsPerSample = 16;
+  let dataOffset = -1;
+  let dataSize = 0;
+
+  while (pos + 8 <= headBuf.byteLength) {
+    const chunkId = tag(pos);
+    const chunkSize = hView.getUint32(pos + 4, true);
+    const bodyPos = pos + 8;
+    if (chunkId === 'fmt ' && bodyPos + 16 <= headBuf.byteLength) {
+      audioFormat = hView.getUint16(bodyPos, true);
+      numChannels = hView.getUint16(bodyPos + 2, true);
+      srcRate = hView.getUint32(bodyPos + 4, true);
+      bitsPerSample = hView.getUint16(bodyPos + 14, true);
+    } else if (chunkId === 'data') {
+      dataOffset = bodyPos;
+      dataSize = Math.min(chunkSize, file.size - bodyPos);
+      break;
+    }
+    pos = bodyPos + chunkSize + (chunkSize % 2);
+  }
+
+  if (audioFormat !== 1 || (bitsPerSample !== 16 && bitsPerSample !== 24 && bitsPerSample !== 32) || dataOffset < 0 || dataSize < 4) {
+    return null;
+  }
+
+  const bytesPerSample = bitsPerSample / 8;
+  const frameBytes = bytesPerSample * numChannels;
+  const totalFrames = Math.floor(dataSize / frameBytes);
+  const duration = totalFrames / srcRate;
+  const targetSr = duration > 900 ? 16000 : 32000;
+  const outLen = Math.max(1, Math.floor(duration * targetSr));
+  const out = new Int16Array(outLen);
+
+  // Read in 4MB frame-aligned slices so peak memory stays tiny regardless of file size
+  const CHUNK_FRAMES = Math.max(1024, Math.floor((4 * 1024 * 1024) / frameBytes));
+  const ratio = srcRate / targetSr;
+  let outIdx = 0;
+  let framesRead = 0;
+
+  while (framesRead < totalFrames && outIdx < outLen) {
+    const batchFrames = Math.min(CHUNK_FRAMES, totalFrames - framesRead);
+    const startByte = dataOffset + framesRead * frameBytes;
+    const endByte = startByte + batchFrames * frameBytes;
+    const sliceBuf = await file.slice(startByte, endByte).arrayBuffer();
+    const view = new DataView(sliceBuf);
+
+    while (outIdx < outLen) {
+      const srcFrame = Math.floor(outIdx * ratio);
+      const localFrame = srcFrame - framesRead;
+      if (localFrame >= batchFrames) break;
+      const base = localFrame * frameBytes;
+
+      let sum = 0;
+      for (let ch = 0; ch < numChannels; ch++) {
+        const off = base + ch * bytesPerSample;
+        if (bitsPerSample === 16) {
+          sum += view.getInt16(off, true);
+        } else if (bitsPerSample === 24) {
+          const b0 = view.getUint8(off);
+          const b1 = view.getUint8(off + 1);
+          const b2 = view.getInt8(off + 2);
+          const val24 = (b2 << 16) | (b1 << 8) | b0;
+          sum += val24 >> 8;
+        } else {
+          sum += view.getInt32(off, true) >> 16;
+        }
+      }
+      out[outIdx++] = Math.max(-32768, Math.min(32767, Math.round(sum / numChannels)));
+    }
+
+    framesRead += batchFrames;
+    onProgress?.(Math.min(92, 10 + Math.round((framesRead / totalFrames) * 82)));
+    await new Promise((r) => setTimeout(r, 0));
+  }
+
+  return {
+    samples: out,
+    sampleRate: targetSr,
+    duration,
+  };
+}
+
+/**
  * Decodes an uploaded audio/video file directly inside the browser (for static hosts like GitHub Pages).
+ * Optimized with chunked WAV streaming and single-buffer decode for large files.
  */
 export async function decodeMediaFileInBrowser(
   file: File,
-  onProgress?: (pct: number) => void
+  onProgress?: (pct: number) => void,
+  lang: 'fa' | 'en' = 'fa'
 ): Promise<{ samples: Int16Array; sampleRate: number; duration: number; audioUrl: string }> {
-  onProgress?.(10);
-  const arrayBuf = await file.arrayBuffer();
+  onProgress?.(5);
+
+  // Fast streaming path for PCM WAV files of any size (even 1GB+)
+  const chunkedWav = await parseWavFileChunked(file, onProgress).catch(() => null);
+  if (chunkedWav) {
+    const playbackUrl =
+      chunkedWav.samples.length <= chunkedWav.sampleRate * 900
+        ? int16ToWavBlobUrl(chunkedWav.samples, chunkedWav.sampleRate)
+        : URL.createObjectURL(file);
+    onProgress?.(100);
+    return {
+      ...chunkedWav,
+      audioUrl: playbackUrl,
+    };
+  }
+
+  onProgress?.(12);
+  let arrayBuf: ArrayBuffer;
+  try {
+    arrayBuf = await file.arrayBuffer();
+  } catch {
+    throw new Error(
+      lang === 'fa'
+        ? 'حافظه مرورگر برای خواندن این فایل بسیار بزرگ کافی نبود؛ برای فایل‌های خیلی سنگین از سرور کامل یا فرمت WAV استفاده کنید.'
+        : 'Browser memory limit exceeded reading this file; use the Node server or a WAV file for very large media.'
+    );
+  }
   onProgress?.(35);
 
   const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
   if (!AudioCtx) {
-    throw new Error('مرورگر شما از Web Audio API پشتیبانی نمی‌کند.');
+    throw new Error(
+      lang === 'fa'
+        ? 'مرورگر شما از Web Audio API پشتیبانی نمی‌کند.'
+        : 'Your browser does not support Web Audio API.'
+    );
   }
   const audioCtx = new AudioCtx();
   let decoded: AudioBuffer;
   try {
-    decoded = await audioCtx.decodeAudioData(arrayBuf.slice(0));
+    // Pass arrayBuf directly without .slice(0) to avoid doubling RAM usage on large media files
+    decoded = await audioCtx.decodeAudioData(arrayBuf);
+  } catch {
+    throw new Error(
+      lang === 'fa'
+        ? 'امکان استخراج صدا در مرورگر وجود نداشت (فایل خیلی بزرگ یا کدک ویدیو پشتیبانی‌نشده است). با سرور Node.js/FFmpeg فایل‌های تا ۲ گیگابایت پشتیبانی می‌شوند.'
+        : 'Could not decode audio in browser (file too large or unsupported video codec). The Node.js/FFmpeg server supports files up to 2 GB.'
+    );
   } finally {
     await audioCtx.close().catch(() => {});
   }
   onProgress?.(65);
   if (!decoded.length || decoded.duration <= 0) {
-    throw new Error('فایل صوتی خالی یا غیرقابل رمزگشایی است.');
+    throw new Error(
+      lang === 'fa' ? 'فایل صوتی خالی یا غیرقابل رمزگشایی است.' : 'Audio stream is empty or unreadable.'
+    );
   }
 
-  const targetSr = 32000;
   const duration = decoded.duration;
-  const targetLength = Math.max(1, Math.ceil(duration * targetSr));
+  // Use 16kHz preview for long tracks (>15 min) to cut RAM usage in half while keeping full spectrum quality
+  const targetSr = duration > 900 ? 16000 : 32000;
+  const targetLength = Math.max(1, Math.floor(duration * targetSr));
+  const outSamples = new Int16Array(targetLength);
 
-  let monoFloat: Float32Array;
-  const OfflineCtx = window.OfflineAudioContext || (window as any).webkitOfflineAudioContext;
-  if (OfflineCtx && decoded.sampleRate !== targetSr) {
-    const off = new OfflineCtx(1, targetLength, targetSr);
-    const src = off.createBufferSource();
-    src.buffer = decoded;
-    src.connect(off.destination);
-    src.start(0);
-    const rendered = await off.startRendering();
-    monoFloat = rendered.getChannelData(0);
-  } else if (decoded.numberOfChannels === 1 && decoded.sampleRate === targetSr) {
-    monoFloat = decoded.getChannelData(0);
-  } else {
-    const chCount = decoded.numberOfChannels;
-    const srcLen = decoded.length;
-    const mixed = new Float32Array(srcLen);
+  const chCount = decoded.numberOfChannels;
+  const srcLen = decoded.length;
+  const channels = Array.from({ length: chCount }, (_, c) => decoded.getChannelData(c));
+  const ratio = decoded.sampleRate / targetSr;
+  const reportStep = Math.max(1, Math.floor(targetLength / 25));
+
+  for (let i = 0; i < targetLength; i++) {
+    const srcIdx = Math.min(srcLen - 1, Math.floor(i * ratio));
+    let sum = 0;
     for (let c = 0; c < chCount; c++) {
-      const chData = decoded.getChannelData(c);
-      for (let i = 0; i < srcLen; i++) mixed[i] += chData[i] / chCount;
+      sum += channels[c][srcIdx];
     }
-    const ratio = decoded.sampleRate / targetSr;
-    const out = new Float32Array(targetLength);
-    for (let i = 0; i < targetLength; i++) {
-      const idx = Math.min(srcLen - 1, Math.floor(i * ratio));
-      out[i] = mixed[idx];
+    const val = Math.max(-1, Math.min(1, sum / chCount));
+    outSamples[i] = Math.round(val * 32767);
+    if (i % reportStep === 0) {
+      onProgress?.(Math.min(95, 65 + Math.round((i / targetLength) * 30)));
     }
-    monoFloat = out;
   }
 
-  onProgress?.(88);
-  const outSamples = new Int16Array(monoFloat.length);
-  for (let i = 0; i < monoFloat.length; i++) {
-    const s = Math.max(-1, Math.min(1, monoFloat[i]));
-    outSamples[i] = Math.round(s * 32767);
-  }
   const playbackUrl =
-    outSamples.length <= targetSr * 600
+    outSamples.length <= targetSr * 900
       ? int16ToWavBlobUrl(outSamples, targetSr)
       : URL.createObjectURL(file);
   onProgress?.(100);

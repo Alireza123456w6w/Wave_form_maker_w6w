@@ -102,11 +102,11 @@ export async function renderInBrowserStatic(
       analysisCache
     );
 
-    if (rctx.nframes > 3000) {
+    if (rctx.nframes > 10000) {
       throw new Error(
         lang === 'fa'
-          ? `تعداد فریم‌ها (${rctx.nframes}) برای پردازش مرورگر زیاد است؛ در حالت استاتیک بخش برش (seconds) را روی ۱۰ تا ۳۰ ثانیه تنظیم کنید.`
-          : `Frame count (${rctx.nframes}) is too large for in-browser GIF export; set clip length (seconds) to 10–30s.`
+          ? `تعداد فریم‌ها (${rctx.nframes}) برای پردازش مرورگر زیاد است؛ در حالت استاتیک بخش برش (seconds) را مثلاً روی ۶۰ یا ۱۲۰ ثانیه تنظیم کنید.`
+          : `Frame count (${rctx.nframes}) is too large for in-browser GIF export; set clip length (seconds) to e.g. 60–120s.`
       );
     }
 

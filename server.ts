@@ -117,7 +117,7 @@ const storage = multer.diskStorage({
 
 const upload = multer({
   storage,
-  limits: { fileSize: 250 * 1024 * 1024 },
+  limits: { fileSize: 2 * 1024 * 1024 * 1024 },
 });
 
 function probeAudioDuration(filePath: string): number {
@@ -130,31 +130,65 @@ function probeAudioDuration(filePath: string): number {
   return Number.isFinite(val) && val > 0 ? val : 0;
 }
 
-function decodePcmAudio(filePath: string, sr: number, start: number, seconds: number): Int16Array {
+function runFfmpegSimple(args: string[]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    proc.stderr.on('data', (c) => {
+      stderr += c.toString('utf-8');
+    });
+    proc.on('error', (err) => reject(err));
+    proc.on('close', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(stderr.trim().split('\n').pop() || 'ffmpeg failed'));
+    });
+  });
+}
+
+function decodePcmAudioAsync(filePath: string, sr: number, start: number, seconds: number): Promise<Int16Array> {
   const args = ['-v', 'error', '-nostdin'];
   if (start > 0) args.push('-ss', String(start));
   args.push('-i', filePath);
   if (seconds > 0) args.push('-t', String(seconds));
   args.push('-vn', '-ac', '1', '-ar', String(sr), '-f', 's16le', '-');
 
-  const res = spawnSync('ffmpeg', args, { maxBuffer: 256 * 1024 * 1024 });
-  if (res.status !== 0) {
-    const errText = (res.stderr ? res.stderr.toString('utf-8') : '').trim().split('\n').pop() || 'unknown error';
-    if (errText.includes('does not contain any stream') || errText.includes('Error opening output')) {
-      throw new Error('این فایل هیچ ترک صوتی ندارد.');
-    }
-    throw new Error(`خطای ffmpeg در خواندن فایل: ${errText}`);
-  }
-  const buf = res.stdout;
-  const usable = buf.length - (buf.length % 2);
-  if (usable < Math.floor(sr / 10) * 2) {
-    throw new Error('صدایی در این بازه زمانی یافت نشد.');
-  }
-  const samples = new Int16Array(usable / 2);
-  for (let i = 0; i < samples.length; i++) {
-    samples[i] = buf.readInt16LE(i * 2);
-  }
-  return samples;
+  return new Promise((resolve, reject) => {
+    const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let stderr = '';
+
+    proc.stdout.on('data', (chunk: Buffer) => {
+      chunks.push(chunk);
+      totalBytes += chunk.length;
+    });
+    proc.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf-8');
+    });
+    proc.on('error', (err) => reject(err));
+    proc.on('close', (code) => {
+      if (code !== 0) {
+        const errText = stderr.trim().split('\n').pop() || 'unknown error';
+        if (errText.includes('does not contain any stream') || errText.includes('Error opening output')) {
+          reject(new Error('این فایل هیچ ترک صوتی ندارد.'));
+        } else {
+          reject(new Error(`خطای ffmpeg در خواندن فایل: ${errText}`));
+        }
+        return;
+      }
+      const usable = totalBytes - (totalBytes % 2);
+      if (usable < Math.floor(sr / 10) * 2) {
+        reject(new Error('صدایی در این بازه زمانی یافت نشد.'));
+        return;
+      }
+      const buf = Buffer.concat(chunks, totalBytes);
+      const samples = new Int16Array(usable / 2);
+      for (let i = 0; i < samples.length; i++) {
+        samples[i] = buf.readInt16LE(i * 2);
+      }
+      resolve(samples);
+    });
+  });
 }
 
 function makePalettePng(th: ResolvedTheme, transparent: boolean, rainbow: boolean, outPath: string) {
@@ -286,7 +320,7 @@ async function executeRenderJob(
       if (uploadRec.duration > 0 && start >= uploadRec.duration) {
         throw new Error('زمان شروع (start) از کل مدت فایل بیشتر است.');
       }
-      samples = decodePcmAudio(uploadRec.filePath, sr, start, seconds);
+      samples = await decodePcmAudioAsync(uploadRec.filePath, sr, start, seconds);
       displayName = uploadRec.originalName.replace(/\.[^/.]+$/, '');
       srcPath = uploadRec.filePath;
     } else {
@@ -370,7 +404,7 @@ async function executeRenderJob(
         analysisCache
       );
 
-      if (ctxState.nframes > 20000) {
+      if (ctxState.nframes > 72000) {
         throw new Error(`تعداد فریم‌ها (${ctxState.nframes}) بسیار زیاد است؛ مدت زمان (seconds) یا fps را کمتر کنید.`);
       }
 
@@ -519,11 +553,17 @@ async function executeRenderJob(
       job.currentStep = 'ساخت فایل فشرده ZIP...';
       const zip = new JSZip();
       for (const f of job.files) {
-        zip.file(f.name, fs.readFileSync(path.join(filesDir, f.name)));
+        zip.file(f.name, fs.createReadStream(path.join(filesDir, f.name)));
       }
-      const zipBuf = await zip.generateAsync({ type: 'nodebuffer' });
       const zipName = `${stem}_waveforms.zip`;
-      fs.writeFileSync(path.join(jobDir, zipName), zipBuf);
+      const zipOutPath = path.join(jobDir, zipName);
+      await new Promise<void>((resolve, reject) => {
+        zip
+          .generateNodeStream({ type: 'nodebuffer', streamFiles: true })
+          .pipe(fs.createWriteStream(zipOutPath))
+          .on('finish', () => resolve())
+          .on('error', (err) => reject(err));
+      });
       job.zipName = zipName;
       job.zipUrl = `/api/jobs/${job.id}/zip`;
     }
@@ -545,11 +585,11 @@ async function startServer() {
   const singleUpload = upload.single('media');
 
   app.post('/api/probe', (req, res) => {
-    singleUpload(req, res, (uploadErr: any) => {
+    singleUpload(req, res, async (uploadErr: any) => {
       if (uploadErr) {
         const msg =
           uploadErr?.code === 'LIMIT_FILE_SIZE'
-            ? 'حجم فایل بیشتر از حد مجاز (۲۵۰ مگابایت) است.'
+            ? 'حجم فایل بیشتر از حد مجاز (۲ گیگابایت) است.'
             : uploadErr?.message || 'خطا در دریافت فایل';
         res.status(400).json({ error: msg });
         return;
@@ -563,13 +603,32 @@ async function startServer() {
         const originalName = req.file.originalname || 'media';
         const duration = probeAudioDuration(req.file.path);
         const wavPath = path.join(path.dirname(req.file.path), 'preview.wav');
+        const previewSr = duration > 600 ? 16000 : 32000;
 
-        const conv = spawnSync(
-          'ffmpeg',
-          ['-v', 'error', '-nostdin', '-y', '-i', req.file.path, '-vn', '-ac', '1', '-ar', '32000', '-f', 'wav', wavPath],
-          { encoding: 'utf-8' }
-        );
-        if (conv.status !== 0 || !fs.existsSync(wavPath)) {
+        try {
+          await runFfmpegSimple([
+            '-v',
+            'error',
+            '-nostdin',
+            '-y',
+            '-i',
+            req.file.path,
+            '-vn',
+            '-ac',
+            '1',
+            '-ar',
+            String(previewSr),
+            '-f',
+            'wav',
+            wavPath,
+          ]);
+        } catch {
+          fs.rmSync(path.dirname(req.file.path), { recursive: true, force: true });
+          res.status(400).json({ error: 'این فایل ترک صوتی قابل استخراج ندارد یا فرمت آن پشتیبانی نمی‌شود.' });
+          return;
+        }
+
+        if (!fs.existsSync(wavPath)) {
           fs.rmSync(path.dirname(req.file.path), { recursive: true, force: true });
           res.status(400).json({ error: 'این فایل ترک صوتی قابل استخراج ندارد یا فرمت آن پشتیبانی نمی‌شود.' });
           return;
@@ -782,9 +841,12 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Waveform GIF Studio listening on http://0.0.0.0:${PORT}`);
   });
+  httpServer.requestTimeout = 0;
+  httpServer.headersTimeout = 0;
+  httpServer.keepAliveTimeout = 65000;
 }
 
 startServer();

@@ -131,6 +131,7 @@ export default function App() {
         (resolve, reject) => {
           const xhr = new XMLHttpRequest();
           xhr.open('POST', '/api/probe');
+          xhr.timeout = 0;
           xhr.upload.onprogress = (ev) => {
             if (ev.lengthComputable && ev.total > 0) {
               const pct = Math.max(1, Math.min(80, Math.round((ev.loaded / ev.total) * 80)));
@@ -189,7 +190,7 @@ export default function App() {
         setAudioUrl(data.audioUrl);
         setConfig((prev) => ({ ...prev, start: 0 }));
       } else {
-        const decoded = await decodeMediaFileInBrowser(file, (pct) => setUploadProgress(pct));
+        const decoded = await decodeMediaFileInBrowser(file, (pct) => setUploadProgress(pct), lang);
         revokeOldBlob();
         setUploadId(null);
         setIsDemo(false);
