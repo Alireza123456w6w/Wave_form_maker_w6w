@@ -29,8 +29,12 @@ import { Lang, STYLE_EN, THEME_EN, UI_TEXT } from '../shared/i18n.ts';
 import { PrecomputedDsp, buildDspCacheKey, computeDspForStyle } from '../shared/waveformDsp.ts';
 import { createRenderContext } from '../shared/waveformRenderer.ts';
 import type { DspWorkerRequest, DspWorkerResponse } from '../workers/dspWorker.ts';
+import { assetUrl } from '../utils/audioClient.ts';
 
 type StageBackdrop = 'solid' | 'transparent' | 'white';
+
+const persistentDspCache = new Map<string, PrecomputedDsp>();
+let cachedMediaKey: string | null = null;
 
 interface LivePreviewStageProps {
   lang: Lang;
@@ -45,6 +49,7 @@ interface LivePreviewStageProps {
   onChangeConfig: (updater: (prev: WaveformConfig) => WaveformConfig) => void;
   onUploadFile: (file: File) => void;
   isUploading: boolean;
+  uploadProgress: number;
   uploadError: string | null;
   onResetToDemo: () => void;
   onGoToExport: () => void;
@@ -63,6 +68,7 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
   onChangeConfig,
   onUploadFile,
   isUploading,
+  uploadProgress,
   uploadError,
   onResetToDemo,
   onGoToExport,
@@ -72,8 +78,7 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const dspCacheRef = useRef<Map<string, PrecomputedDsp>>(new Map());
-  const lastMediaKeyRef = useRef<string>(mediaKey);
+  const dspCacheRef = useRef<Map<string, PrecomputedDsp>>(persistentDspCache);
   const workerRef = useRef<Worker | null>(null);
   const reqIdRef = useRef<number>(0);
 
@@ -83,6 +88,7 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
   const [currentFrame, setCurrentFrame] = useState(0);
   const [cacheVersion, setCacheVersion] = useState(0);
   const [buildingKey, setBuildingKey] = useState<string | null>(null);
+  const [buildProgress, setBuildProgress] = useState(0);
   const [dspError, setDspError] = useState<string | null>(null);
   const [backdrop, setBackdrop] = useState<StageBackdrop>(
     config.transparent === true ? 'transparent' : 'solid'
@@ -95,9 +101,9 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
     else if (config.transparent === false) setBackdrop('solid');
   }, [config.transparent]);
 
-  // Reset cache, play state, and frame cursor whenever the underlying uploaded media changes
-  if (lastMediaKeyRef.current !== mediaKey) {
-    lastMediaKeyRef.current = mediaKey;
+  // Clear persistent DSP cache only when switching to a different audio/video source
+  if (cachedMediaKey !== mediaKey) {
+    cachedMediaKey = mediaKey;
     dspCacheRef.current.clear();
   }
 
@@ -148,10 +154,12 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
   useEffect(() => {
     if (cachedDsp) {
       setBuildingKey((prev) => (prev === cacheKey ? null : prev));
+      setBuildProgress(100);
       return;
     }
 
     setDspError(null);
+    setBuildProgress(0);
     setBuildingKey(cacheKey);
     const requestId = ++reqIdRef.current;
 
@@ -167,6 +175,7 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
     const finishSuccess = (key: string, result: PrecomputedDsp) => {
       dspCacheRef.current.set(key, result);
       if (!cancelled && reqIdRef.current === requestId) {
+        setBuildProgress(100);
         setBuildingKey(null);
         setCacheVersion((v) => v + 1);
       }
@@ -176,7 +185,11 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
       fallbackTimer = setTimeout(() => {
         if (cancelled || reqIdRef.current !== requestId) return;
         try {
-          const result = computeDspForStyle(samples, sampleRate, config.style, config, W);
+          const result = computeDspForStyle(samples, sampleRate, config.style, config, W, (pct) => {
+            if (!cancelled && reqIdRef.current === requestId) {
+              setBuildProgress(Math.max(0, Math.min(99, Math.round(pct))));
+            }
+          });
           finishSuccess(cacheKey, result);
         } catch (err: any) {
           if (!cancelled && reqIdRef.current === requestId) {
@@ -195,14 +208,21 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
 
       worker.onmessage = (ev: MessageEvent<DspWorkerResponse>) => {
         const data = ev.data;
-        if (data.result) {
+        if (data.type === 'progress') {
+          if (!cancelled && data.requestId === reqIdRef.current) {
+            setBuildProgress(data.progress);
+          }
+          return;
+        }
+        if (data.type === 'done' && data.result) {
           dspCacheRef.current.set(data.cacheKey, data.result);
         }
         if (cancelled || data.requestId !== reqIdRef.current) return;
         setBuildingKey(null);
-        if (data.error) {
-          setDspError(data.error);
+        if (data.type === 'error' || data.error) {
+          setDspError(data.error || 'DSP error');
         } else {
+          setBuildProgress(100);
           setCacheVersion((v) => v + 1);
         }
       };
@@ -396,6 +416,7 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
         onEnded={() => setIsPlaying(false)}
         onPause={() => setIsPlaying(false)}
         onPlay={() => setIsPlaying(true)}
+        onError={() => setIsPlaying(false)}
       />
 
       {/* Upload & Source Media Bar */}
@@ -482,6 +503,26 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
         </div>
       )}
 
+      {isUploading && (
+        <div className="rounded-xl border border-slate-800 bg-[#121722] px-4 py-3 flex flex-col gap-2">
+          <div className="flex items-center justify-between text-xs">
+            <span className="flex items-center gap-2 text-slate-200 font-medium">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
+              <span>{t.uploading}</span>
+            </span>
+            <span className="font-mono tabular-nums text-sky-300">
+              {t.progressText(uploadProgress)}
+            </span>
+          </div>
+          <div className="h-2 w-full rounded-full bg-slate-800 overflow-hidden">
+            <div
+              className="h-full bg-sky-500 transition-all duration-150"
+              style={{ width: `${uploadProgress}%` }}
+            />
+          </div>
+        </div>
+      )}
+
       {/* Main Live Canvas Viewport */}
       <div className="rounded-xl border border-slate-800 bg-[#121722] overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 px-4 py-2.5">
@@ -497,9 +538,11 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
                 <span>{t.cachedLabel}</span>
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 text-[11px] text-sky-400 shrink-0">
+              <span className="inline-flex items-center gap-1.5 text-[11px] text-sky-400 shrink-0 font-mono tabular-nums">
                 <Loader2 className="h-3 w-3 animate-spin" />
-                <span>{t.buildingWaveform}</span>
+                <span>
+                  {t.buildingWaveform} ({buildProgress}%)
+                </span>
               </span>
             )}
           </div>
@@ -561,11 +604,20 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
           />
 
           {(isBuilding || !renderCtx) && !dspError && (
-            <div className="absolute inset-0 flex items-center justify-center bg-[#080a0f]/75 backdrop-blur-xs">
-              <div className="flex flex-col items-center gap-2.5 rounded-xl border border-slate-700 bg-[#121722] px-6 py-4 shadow-xl text-center">
+            <div className="absolute inset-0 flex items-center justify-center bg-[#080a0f]/75 backdrop-blur-xs p-4">
+              <div className="w-full max-w-sm flex flex-col items-center gap-3 rounded-xl border border-slate-700 bg-[#121722] px-6 py-5 shadow-xl text-center">
                 <div className="flex items-center gap-2.5 text-sm font-semibold text-white">
                   <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
                   <span>{t.buildingWaveform}</span>
+                </div>
+                <div className="w-full h-2.5 rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-sky-500 transition-all duration-100"
+                    style={{ width: `${buildProgress}%` }}
+                  />
+                </div>
+                <div className="text-xs font-mono tabular-nums text-sky-300 font-medium">
+                  {t.progressText(buildProgress)}
                 </div>
                 <p className="text-xs text-slate-400">{t.buildingHint}</p>
               </div>
@@ -656,7 +708,7 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
                 >
                   <div className="w-full h-11 bg-[#080a0f] flex items-center justify-center p-1 border-b border-slate-800/70">
                     <img
-                      src={`/guide-gifs/style_${st}.gif`}
+                      src={assetUrl(`guide-gifs/style_${st}.gif`)}
                       alt={st}
                       referrerPolicy="no-referrer"
                       className="max-h-9 w-auto object-contain"
@@ -687,7 +739,7 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
                 {
                   id: 'solid',
                   label: 'solid',
-                  gif: '/guide-gifs/mode_color_solid.gif',
+                  gif: assetUrl('guide-gifs/mode_color_solid.gif'),
                   tr: false,
                   isActive:
                     (activeEngine === 'fence' || activeEngine === 'radial' || activeEngine === 'area' || activeEngine === 'siri') &&
@@ -703,7 +755,7 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
                 {
                   id: 'gradient',
                   label: 'gradient',
-                  gif: '/guide-gifs/mode_color_gradient.gif',
+                  gif: assetUrl('guide-gifs/mode_color_gradient.gif'),
                   tr: false,
                   isActive:
                     (activeEngine === 'fence' || activeEngine === 'radial' || activeEngine === 'area' || activeEngine === 'siri') &&
@@ -719,7 +771,7 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
                 {
                   id: 'freq',
                   label: 'freq',
-                  gif: '/guide-gifs/mode_color_freq.gif',
+                  gif: assetUrl('guide-gifs/mode_color_freq.gif'),
                   tr: false,
                   isActive:
                     (activeEngine === 'fence' || activeEngine === 'radial' || activeEngine === 'area') &&
@@ -734,7 +786,7 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
                 {
                   id: 'rainbow',
                   label: 'rainbow',
-                  gif: '/guide-gifs/mode_color_rainbow.gif',
+                  gif: assetUrl('guide-gifs/mode_color_rainbow.gif'),
                   tr: false,
                   isActive:
                     (activeEngine === 'fence' || activeEngine === 'radial' || activeEngine === 'area') &&
@@ -749,7 +801,7 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
                 {
                   id: 'mirror',
                   label: 'mirror',
-                  gif: '/guide-gifs/mode_mirror_on.gif',
+                  gif: assetUrl('guide-gifs/mode_mirror_on.gif'),
                   tr: false,
                   isActive: Boolean(effVis.mirror),
                   apply: (p: WaveformConfig) => ({
@@ -763,7 +815,7 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
                 {
                   id: 'transparent',
                   label: 'transparent',
-                  gif: '/guide-gifs/mode_transparent.gif',
+                  gif: assetUrl('guide-gifs/mode_transparent.gif'),
                   tr: true,
                   isActive: config.transparent === true,
                   apply: (p: WaveformConfig) => ({

@@ -97,6 +97,7 @@ export const UI_TEXT = {
       buildingHint: 'محاسبه فرکانس‌های صدا؛ پس از ساخت، در حافظه ذخیره می‌شود.',
       cachedLabel: 'آماده در حافظه',
       goToExport: 'رفتن به بخش خروجی و دانلود',
+      progressText: (done: number) => `${done}٪ انجام شده · ${Math.max(0, 100 - done)}٪ باقی‌مانده`,
     },
     inspector: {
       tabs: {
@@ -387,6 +388,7 @@ export const UI_TEXT = {
       dlFile: 'دانلود فایل',
       renderAgain: 'ساخت خروجی جدید با تنظیمات فعلی',
       queuing: 'در صف رندر...',
+      progressText: (done: number) => `${done}٪ انجام شده · ${Math.max(0, 100 - done)}٪ باقی‌مانده`,
     },
   },
   en: {
@@ -421,6 +423,7 @@ export const UI_TEXT = {
       buildingHint: 'Analyzing audio frequencies; once built, it stays cached in memory.',
       cachedLabel: 'Cached',
       goToExport: 'Go to Export & Download',
+      progressText: (done: number) => `${done}% done · ${Math.max(0, 100 - done)}% remaining`,
     },
     inspector: {
       tabs: {
@@ -711,6 +714,7 @@ export const UI_TEXT = {
       dlFile: 'Download',
       renderAgain: 'Render Again with Current Settings',
       queuing: 'Queued for rendering...',
+      progressText: (done: number) => `${done}% done · ${Math.max(0, 100 - done)}% remaining`,
     },
   },
 } as const;

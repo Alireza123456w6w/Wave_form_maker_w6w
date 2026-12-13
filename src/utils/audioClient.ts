@@ -154,3 +154,93 @@ export function sliceSamples(
   }
   return samples.subarray(startIdx, endIdx);
 }
+
+/**
+ * Resolves a public asset path relative to Vite BASE_URL (safe for GitHub Pages subpaths).
+ */
+export function assetUrl(relPath: string): string {
+  const base = (import.meta as any)?.env?.BASE_URL || '/';
+  const cleanRel = relPath.replace(/^\/+/, '');
+  return base.endsWith('/') ? `${base}${cleanRel}` : `${base}/${cleanRel}`;
+}
+
+/**
+ * Decodes an uploaded audio/video file directly inside the browser (for static hosts like GitHub Pages).
+ */
+export async function decodeMediaFileInBrowser(
+  file: File,
+  onProgress?: (pct: number) => void
+): Promise<{ samples: Int16Array; sampleRate: number; duration: number; audioUrl: string }> {
+  onProgress?.(10);
+  const arrayBuf = await file.arrayBuffer();
+  onProgress?.(35);
+
+  const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+  if (!AudioCtx) {
+    throw new Error('مرورگر شما از Web Audio API پشتیبانی نمی‌کند.');
+  }
+  const audioCtx = new AudioCtx();
+  let decoded: AudioBuffer;
+  try {
+    decoded = await audioCtx.decodeAudioData(arrayBuf.slice(0));
+  } finally {
+    await audioCtx.close().catch(() => {});
+  }
+  onProgress?.(65);
+  if (!decoded.length || decoded.duration <= 0) {
+    throw new Error('فایل صوتی خالی یا غیرقابل رمزگشایی است.');
+  }
+
+  const targetSr = 32000;
+  const duration = decoded.duration;
+  const targetLength = Math.max(1, Math.ceil(duration * targetSr));
+
+  let monoFloat: Float32Array;
+  const OfflineCtx = window.OfflineAudioContext || (window as any).webkitOfflineAudioContext;
+  if (OfflineCtx && decoded.sampleRate !== targetSr) {
+    const off = new OfflineCtx(1, targetLength, targetSr);
+    const src = off.createBufferSource();
+    src.buffer = decoded;
+    src.connect(off.destination);
+    src.start(0);
+    const rendered = await off.startRendering();
+    monoFloat = rendered.getChannelData(0);
+  } else if (decoded.numberOfChannels === 1 && decoded.sampleRate === targetSr) {
+    monoFloat = decoded.getChannelData(0);
+  } else {
+    const chCount = decoded.numberOfChannels;
+    const srcLen = decoded.length;
+    const mixed = new Float32Array(srcLen);
+    for (let c = 0; c < chCount; c++) {
+      const chData = decoded.getChannelData(c);
+      for (let i = 0; i < srcLen; i++) mixed[i] += chData[i] / chCount;
+    }
+    const ratio = decoded.sampleRate / targetSr;
+    const out = new Float32Array(targetLength);
+    for (let i = 0; i < targetLength; i++) {
+      const idx = Math.min(srcLen - 1, Math.floor(i * ratio));
+      out[i] = mixed[idx];
+    }
+    monoFloat = out;
+  }
+
+  onProgress?.(88);
+  const outSamples = new Int16Array(monoFloat.length);
+  for (let i = 0; i < monoFloat.length; i++) {
+    const s = Math.max(-1, Math.min(1, monoFloat[i]));
+    outSamples[i] = Math.round(s * 32767);
+  }
+  const playbackUrl =
+    outSamples.length <= targetSr * 600
+      ? int16ToWavBlobUrl(outSamples, targetSr)
+      : URL.createObjectURL(file);
+  onProgress?.(100);
+
+  return {
+    samples: outSamples,
+    sampleRate: targetSr,
+    duration,
+    audioUrl: playbackUrl,
+  };
+}
+

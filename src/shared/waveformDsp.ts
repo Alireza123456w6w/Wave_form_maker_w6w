@@ -53,9 +53,14 @@ export function demoSamples(sr = 32000, seconds = 4.0): Int16Array {
   return out;
 }
 
-export function binPeaks(samples: Int16Array, n: number): number[] {
+export function binPeaks(
+  samples: Int16Array,
+  n: number,
+  onProgress?: (pct: number) => void
+): number[] {
   const L = samples.length;
   const out = new Array<number>(n);
+  const step = Math.max(1, Math.floor(n / 100));
   for (let i = 0; i < n; i++) {
     const a = Math.floor((i * L) / n);
     const b = Math.max(a + 1, Math.floor(((i + 1) * L) / n));
@@ -65,6 +70,9 @@ export function binPeaks(samples: Int16Array, n: number): number[] {
       if (v > mx) mx = v;
     }
     out[i] = mx;
+    if (onProgress && (i % step === 0 || i === n - 1)) {
+      onProgress(Math.round(((i + 1) / n) * 95));
+    }
   }
   return out;
 }
@@ -253,7 +261,8 @@ export function spectrumLevels(
   fps: number,
   an: AnalysisConfig,
   n: number,
-  tierOverride?: TierSpec
+  tierOverride?: TierSpec,
+  onProgress?: (pct: number) => void
 ): number[][] {
   const tier = tierOverride || getTierSpec(an.precision);
   const winN = an.fft_size || tier.winN;
@@ -270,7 +279,16 @@ export function spectrumLevels(
   const raw: number[][] = Array.from({ length: nframes }, () => new Array<number>(n).fill(0));
   const L = samples.length;
 
-  for (const { res, nw, nfft } of wins) {
+  const activeWins = wins.filter(({ res }) => {
+    for (let i = 0; i < n; i++) {
+      if (plan[i].res === res) return true;
+    }
+    return false;
+  });
+  const totalPasses = Math.max(1, activeWins.length);
+
+  for (let passIdx = 0; passIdx < activeWins.length; passIdx++) {
+    const { res, nw, nfft } = activeWins[passIdx];
     const cols: number[] = [];
     for (let i = 0; i < n; i++) {
       if (plan[i].res === res) cols.push(i);
@@ -322,6 +340,7 @@ export function spectrumLevels(
       }
     };
 
+    const reportEvery = Math.max(2, Math.floor(nframes / 82));
     for (let k = 0; k < nframes; k += 2) {
       readWindowed(k, bufA);
       if (k + 1 < nframes) {
@@ -351,9 +370,16 @@ export function spectrumLevels(
       }
       extractBands(magsA, k);
       if (k + 1 < nframes) extractBands(magsB, k + 1);
+
+      if (onProgress && (k % reportEvery < 2 || k + 2 >= nframes)) {
+        const passFrac = Math.min(1, (k + 2) / nframes);
+        const overall = ((passIdx + passFrac) / totalPasses) * 84;
+        onProgress(Math.round(overall));
+      }
     }
   }
 
+  onProgress?.(86);
   let processed = raw;
 
   if (an.balance > 0) {
@@ -383,6 +409,8 @@ export function spectrumLevels(
     });
   }
 
+  onProgress?.(92);
+
   const allv = new Float64Array(processed.length * n);
   let aIdx = 0;
   for (let r = 0; r < processed.length; r++) {
@@ -394,6 +422,7 @@ export function spectrumLevels(
   const floor = an.floor_db;
   const gain = an.gain;
 
+  onProgress?.(96);
   let targets = processed.map((row, k) => {
     const r = refs[k];
     return row.map((v) => {
@@ -417,7 +446,9 @@ export function spectrumLevels(
     targets = boosted;
   }
 
-  return smoothLevels(targets, fps, an.attack_ms, an.release_ms);
+  const out = smoothLevels(targets, fps, an.attack_ms, an.release_ms);
+  onProgress?.(100);
+  return out;
 }
 
 export function rmsLevels(
@@ -425,11 +456,13 @@ export function rmsLevels(
   sr: number,
   nframes: number,
   fps: number,
-  an: AnalysisConfig
+  an: AnalysisConfig,
+  onProgress?: (pct: number) => void
 ): number[] {
   const win = Math.floor(sr * 0.05);
   const L = samples.length;
   const vals = new Array<number>(nframes);
+  const reportEvery = Math.max(1, Math.floor(nframes / 85));
   for (let k = 0; k < nframes; k++) {
     const c0 = Math.floor(((k + 0.5) / fps) * sr);
     const a = Math.max(0, c0 - (win >> 1));
@@ -444,7 +477,11 @@ export function rmsLevels(
       }
       vals[k] = Math.sqrt(sum / (b - a));
     }
+    if (onProgress && (k % reportEvery === 0 || k === nframes - 1)) {
+      onProgress(Math.round(((k + 1) / nframes) * 88));
+    }
   }
+  onProgress?.(92);
   const sv = [...vals].sort((a, b) => a - b);
   const gref = Math.max(sv.length ? sv[Math.min(sv.length - 1, Math.floor(sv.length * 0.95))] : 0, 150.0);
   const refs = frameRefs(
@@ -458,7 +495,9 @@ export function rmsLevels(
     const dbNorm = clamp((20.0 * Math.log10(Math.max(v / refs[k], 1e-9)) - floor) / (0.0 - floor));
     return [clamp(dbNorm * an.gain)];
   });
-  return smoothLevels(targets, fps, an.attack_ms, an.release_ms).map((r) => r[0]);
+  const out = smoothLevels(targets, fps, an.attack_ms, an.release_ms).map((r) => r[0]);
+  onProgress?.(100);
+  return out;
 }
 
 export function capRows(levels: number[][], fps: number, holdS: number, fall: number): number[][] {
@@ -520,10 +559,10 @@ export function buildDspCacheKey(mediaKey: string, style: StyleName, cfg: Wavefo
     return JSON.stringify([mediaKey, start, seconds, 'bars', n]);
   }
   if (eng === 'scroll') {
-    return JSON.stringify([mediaKey, start, seconds, 'scroll', vis.bars_per_second]);
+    return JSON.stringify([mediaKey, start, seconds, fps, 'scroll', vis.bars_per_second]);
   }
   // scope
-  return JSON.stringify([mediaKey, start, seconds, 'scope', vis.window_ms]);
+  return JSON.stringify([mediaKey, start, seconds, fps, 'scope', vis.window_ms]);
 }
 
 export function computeDspForStyle(
@@ -531,7 +570,8 @@ export function computeDspForStyle(
   sr: number,
   style: StyleName,
   cfg: WaveformConfig,
-  W: number
+  W: number,
+  onProgress?: (pct: number) => void
 ): PrecomputedDsp {
   const eng = ENGINE[style];
   const { vis, an } = styleParams(cfg, style);
@@ -541,22 +581,22 @@ export function computeDspForStyle(
 
   if (eng === 'fence') {
     const n = Math.max(4, Math.round(vis.count));
-    const levels = spectrumLevels(samples, sr, nframes, fps, an, n, getTierSpec(an.precision));
+    const levels = spectrumLevels(samples, sr, nframes, fps, an, n, getTierSpec(an.precision), onProgress);
     return { levels };
   }
   if (eng === 'radial') {
     const n = Math.max(8, Math.round(vis.count));
     const nb = vis.mirror ? Math.ceil(n / 2) : n;
-    const levels = spectrumLevels(samples, sr, nframes, fps, an, nb, getTierSpec(an.precision));
+    const levels = spectrumLevels(samples, sr, nframes, fps, an, nb, getTierSpec(an.precision), onProgress);
     return { levels };
   }
   if (eng === 'area') {
     const n = Math.max(8, Math.round(vis.count));
-    const levels = spectrumLevels(samples, sr, nframes, fps, an, n, getTierSpec(an.precision));
+    const levels = spectrumLevels(samples, sr, nframes, fps, an, n, getTierSpec(an.precision), onProgress);
     return { levels };
   }
   if (eng === 'siri') {
-    const loud = rmsLevels(samples, sr, nframes, fps, an);
+    const loud = rmsLevels(samples, sr, nframes, fps, an, onProgress);
     return { loud };
   }
   if (eng === 'bars') {
@@ -564,18 +604,21 @@ export function computeDspForStyle(
     const w = W * SS;
     const margin = Math.floor(w * cfg.layout.margin);
     const n = vis.count || Math.max(8, Math.floor((w - 2 * margin) / (w / 80.0)));
-    const peaks = binPeaks(samples, n);
+    const peaks = binPeaks(samples, n, onProgress);
     const ref = referenceLevel(peaks);
+    onProgress?.(100);
     return { peaks, ref };
   }
   if (eng === 'scroll') {
     const nb = Math.max(1, Math.ceil(dur * vis.bars_per_second));
-    const peaks = binPeaks(samples, nb);
+    const peaks = binPeaks(samples, nb, onProgress);
     const ref = referenceLevel(peaks);
+    onProgress?.(100);
     return { peaks, ref };
   }
   // scope
-  const peaks = binPeaks(samples, Math.max(1, Math.floor((dur * 1000.0) / vis.window_ms)));
+  const peaks = binPeaks(samples, Math.max(1, Math.floor((dur * 1000.0) / vis.window_ms)), onProgress);
   const ref = referenceLevel(peaks);
+  onProgress?.(100);
   return { ref };
 }

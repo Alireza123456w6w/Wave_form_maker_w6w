@@ -10,6 +10,7 @@ import {
   styleParams,
 } from '../shared/waveformConfig.ts';
 import { Lang, STYLE_EN, UI_TEXT } from '../shared/i18n.ts';
+import { assetUrl } from '../utils/audioClient.ts';
 
 interface StylesGuideViewProps {
   lang: Lang;
@@ -31,7 +32,7 @@ export const StylesGuideView: React.FC<StylesGuideViewProps> = ({
     {
       id: 'solid' as const,
       code: 'color_mode = "solid"',
-      gif: '/guide-gifs/mode_color_solid.gif',
+      gif: assetUrl('guide-gifs/mode_color_solid.gif'),
       isTransparent: false,
       apply: (p: WaveformConfig) => ({
         ...p,
@@ -43,7 +44,7 @@ export const StylesGuideView: React.FC<StylesGuideViewProps> = ({
     {
       id: 'gradient' as const,
       code: 'color_mode = "gradient"',
-      gif: '/guide-gifs/mode_color_gradient.gif',
+      gif: assetUrl('guide-gifs/mode_color_gradient.gif'),
       isTransparent: false,
       apply: (p: WaveformConfig) => ({
         ...p,
@@ -55,7 +56,7 @@ export const StylesGuideView: React.FC<StylesGuideViewProps> = ({
     {
       id: 'freq' as const,
       code: 'color_mode = "freq"',
-      gif: '/guide-gifs/mode_color_freq.gif',
+      gif: assetUrl('guide-gifs/mode_color_freq.gif'),
       isTransparent: false,
       apply: (p: WaveformConfig) => ({
         ...p,
@@ -67,7 +68,7 @@ export const StylesGuideView: React.FC<StylesGuideViewProps> = ({
     {
       id: 'rainbow' as const,
       code: 'color_mode = "rainbow"',
-      gif: '/guide-gifs/mode_color_rainbow.gif',
+      gif: assetUrl('guide-gifs/mode_color_rainbow.gif'),
       isTransparent: false,
       apply: (p: WaveformConfig) => ({
         ...p,
@@ -79,7 +80,7 @@ export const StylesGuideView: React.FC<StylesGuideViewProps> = ({
     {
       id: 'mirror' as const,
       code: 'mirror = true',
-      gif: '/guide-gifs/mode_mirror_on.gif',
+      gif: assetUrl('guide-gifs/mode_mirror_on.gif'),
       isTransparent: false,
       apply: (p: WaveformConfig) => ({
         ...p,
@@ -92,7 +93,7 @@ export const StylesGuideView: React.FC<StylesGuideViewProps> = ({
     {
       id: 'caps' as const,
       code: 'caps = true · baseline = true',
-      gif: '/guide-gifs/mode_caps_on.gif',
+      gif: assetUrl('guide-gifs/mode_caps_on.gif'),
       isTransparent: false,
       apply: (p: WaveformConfig) => ({
         ...p,
@@ -102,14 +103,14 @@ export const StylesGuideView: React.FC<StylesGuideViewProps> = ({
     {
       id: 'transparent' as const,
       code: 'transparent = true',
-      gif: '/guide-gifs/mode_transparent.gif',
+      gif: assetUrl('guide-gifs/mode_transparent.gif'),
       isTransparent: true,
       apply: (p: WaveformConfig) => ({ ...p, transparent: true }),
     },
     {
       id: 'overlays' as const,
       code: 'progress_bar · text',
-      gif: '/guide-gifs/mode_overlays.gif',
+      gif: assetUrl('guide-gifs/mode_overlays.gif'),
       isTransparent: false,
       apply: (p: WaveformConfig) => ({
         ...p,
@@ -137,7 +138,7 @@ export const StylesGuideView: React.FC<StylesGuideViewProps> = ({
             const { vis, an } = styleParams(defaultCfg, style);
             const isRadial = style === 'radial';
             const eng = ENGINE[style];
-            const gifUrl = `/guide-gifs/style_${style}.gif`;
+            const gifUrl = assetUrl(`guide-gifs/style_${style}.gif`);
 
             return (
               <div

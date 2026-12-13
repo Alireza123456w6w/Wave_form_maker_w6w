@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -19,6 +19,7 @@ import {
   parseSize,
 } from '../shared/waveformConfig.ts';
 import { Lang, UI_TEXT } from '../shared/i18n.ts';
+import { renderInBrowserStatic } from '../utils/browserExport.ts';
 
 interface RenderedFileInfo {
   name: string;
@@ -46,6 +47,9 @@ interface JobStatus {
 interface ExportStudioViewProps {
   lang: Lang;
   uploadId: string | null;
+  isDemo: boolean;
+  samples: Int16Array;
+  sampleRate: number;
   mediaName: string;
   config: WaveformConfig;
   onChangeConfig: (updater: (prev: WaveformConfig) => WaveformConfig) => void;
@@ -55,39 +59,62 @@ interface ExportStudioViewProps {
 export const ExportStudioView: React.FC<ExportStudioViewProps> = ({
   lang,
   uploadId,
+  isDemo,
+  samples,
+  sampleRate,
   mediaName,
   config,
   onChangeConfig,
   onBackToStudio,
 }) => {
   const [job, setJob] = useState<JobStatus | null>(null);
+  const [staticNote, setStaticNote] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
+  const latestJobRef = useRef<JobStatus | null>(null);
+  latestJobRef.current = job;
 
   const t = UI_TEXT[lang].modal;
   const ti = UI_TEXT[lang].inspector;
   const BackIcon = lang === 'fa' ? ArrowRight : ArrowLeft;
 
   useEffect(() => {
-    if (!job || job.status === 'done' || job.status === 'error') return;
+    return () => {
+      cleanupClientJobBlobs(latestJobRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!job || job.id.startsWith('browser-') || job.status === 'done' || job.status === 'error') return;
     const timer = setInterval(async () => {
       try {
         const resp = await fetch(`/api/jobs/${job.id}`);
         if (resp.ok) {
           const data: JobStatus = await resp.json();
           setJob(data);
+        } else if (resp.status === 404) {
+          setJob((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  status: 'error',
+                  error: lang === 'fa' ? 'درخواست رندر منقضی شد یا پیدا نشد.' : 'Render job not found.',
+                }
+              : prev
+          );
         }
       } catch {
         // ignore transient polling errors
       }
-    }, 500);
+    }, 200);
     return () => clearInterval(timer);
-  }, [job]);
+  }, [job, lang]);
 
   const [W, H] = parseSize(config.size);
 
   const plannedFiles = useMemo(() => {
-    const displayName = uploadId ? mediaName.replace(/\.[^/.]+$/, '') : 'demo';
+    const displayName = isDemo ? 'demo' : mediaName.replace(/\.[^/.]+$/, '');
     const stem = cleanStem(displayName);
     const styles = config.styles.length ? config.styles : [config.style];
     const themes = config.themes.length ? config.themes : [config.theme];
@@ -121,32 +148,110 @@ export const ExportStudioView: React.FC<ExportStudioViewProps> = ({
       }
     }
     return out;
-  }, [uploadId, mediaName, config]);
+  }, [isDemo, mediaName, config]);
 
   const totalOutputs = plannedFiles.length;
+
+  const cleanupClientJobBlobs = (cur: JobStatus | null) => {
+    if (!cur || !cur.id.startsWith('browser-')) return;
+    for (const f of cur.files) {
+      if (f.url.startsWith('blob:')) URL.revokeObjectURL(f.url);
+    }
+    if (cur.zipUrl && cur.zipUrl.startsWith('blob:')) URL.revokeObjectURL(cur.zipUrl);
+  };
 
   const startRender = async () => {
     setStarting(true);
     setStartError(null);
+    setStaticNote(null);
+    cleanupClientJobBlobs(job);
+
+    let useBrowserStatic = false;
     try {
       const resp = await fetch('/api/render', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ uploadId, config }),
       });
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data.error || 'Failed to start render');
-      setJob({
-        id: data.jobId,
-        status: 'queued',
-        progress: 0,
-        currentStep: t.queuing,
-        files: [],
-      });
+      if (resp.status === 404 || resp.status === 405 || resp.status === 501) {
+        useBrowserStatic = true;
+      } else {
+        const text = await resp.text();
+        let data: any = null;
+        try {
+          data = JSON.parse(text || '{}');
+        } catch {
+          data = null;
+        }
+        if (!data && resp.status >= 400) {
+          useBrowserStatic = true;
+        } else if (!resp.ok || !data?.jobId) {
+          throw new Error(data?.error || 'Failed to start render');
+        } else {
+          setJob({
+            id: data.jobId,
+            status: 'queued',
+            progress: 0,
+            currentStep: t.queuing,
+            files: [],
+          });
+        }
+      }
     } catch (err: any) {
-      setStartError(err?.message || 'Error');
+      if (err instanceof TypeError) {
+        useBrowserStatic = true;
+      } else {
+        setStartError(err?.message || 'Error');
+      }
     } finally {
       setStarting(false);
+    }
+
+    if (useBrowserStatic) {
+      const browserJobId = `browser-${Date.now()}`;
+      setJob({
+        id: browserJobId,
+        status: 'running',
+        progress: 1,
+        currentStep: lang === 'fa' ? 'ساخت GIF در مرورگر...' : 'Rendering GIF in browser...',
+        files: [],
+      });
+      try {
+        const res = await renderInBrowserStatic(
+          samples,
+          sampleRate,
+          mediaName,
+          config,
+          isDemo,
+          lang,
+          (pct, step) => {
+            setJob((prev) =>
+              prev && prev.id === browserJobId
+                ? { ...prev, progress: pct, currentStep: step }
+                : prev
+            );
+          }
+        );
+        if (res.note) setStaticNote(res.note);
+        setJob({
+          id: browserJobId,
+          status: 'done',
+          progress: 100,
+          currentStep: lang === 'fa' ? 'تکمیل شد' : 'Completed',
+          files: res.files,
+          zipName: res.zipName,
+          zipUrl: res.zipUrl,
+        });
+      } catch (err: any) {
+        setJob({
+          id: browserJobId,
+          status: 'error',
+          progress: 0,
+          currentStep: lang === 'fa' ? 'خطا' : 'Error',
+          files: [],
+          error: err?.message || 'Browser export failed',
+        });
+      }
     }
   };
 
@@ -545,7 +650,7 @@ export const ExportStudioView: React.FC<ExportStudioViewProps> = ({
           {job && (
             <div className="flex flex-col gap-4">
               <div className="flex flex-col gap-2">
-                <div className="flex items-center justify-between text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="flex items-center gap-2 text-slate-200">
                     {job.status === 'done' ? (
                       <CheckCircle2 className="h-4 w-4 text-emerald-400" />
@@ -556,11 +661,13 @@ export const ExportStudioView: React.FC<ExportStudioViewProps> = ({
                     )}
                     <span>{job.currentStep}</span>
                   </span>
-                  <span className="font-mono tabular-nums text-sky-300">{job.progress}%</span>
+                  <span className="font-mono tabular-nums text-sky-300 font-medium">
+                    {t.progressText(job.progress)}
+                  </span>
                 </div>
                 <div className="h-2.5 w-full rounded-full bg-slate-800 overflow-hidden">
                   <div
-                    className={`h-full transition-all duration-300 ${
+                    className={`h-full transition-all duration-150 ${
                       job.status === 'error'
                         ? 'bg-red-500'
                         : job.status === 'done'
@@ -660,10 +767,20 @@ export const ExportStudioView: React.FC<ExportStudioViewProps> = ({
                 </div>
               )}
 
+              {staticNote && (
+                <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 p-3 text-xs leading-6 text-sky-200">
+                  {staticNote}
+                </div>
+              )}
+
               {(job.status === 'done' || job.status === 'error') && (
                 <button
                   type="button"
-                  onClick={() => setJob(null)}
+                  onClick={() => {
+                    cleanupClientJobBlobs(job);
+                    setStaticNote(null);
+                    setJob(null);
+                  }}
                   className="rounded-lg border border-slate-700 bg-slate-900 py-2.5 text-xs font-medium text-slate-200 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer"
                 >
                   {t.renderAgain}

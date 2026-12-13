@@ -1,7 +1,12 @@
 import React, { useState } from 'react';
-import { Check, Copy, Download, FolderArchive, Terminal } from 'lucide-react';
+import { Check, Copy, Download, ExternalLink, FolderArchive, Globe, Terminal } from 'lucide-react';
 import { WaveformConfig, buildExportConfigJson } from '../shared/waveformConfig.ts';
 import { Lang, UI_TEXT } from '../shared/i18n.ts';
+import { assetUrl } from '../utils/audioClient.ts';
+
+const GITHUB_REPO_URL = 'https://github.com/Alireza123456w6w/Wave_form_maker_w6w';
+const GITHUB_PAGES_URL = 'https://alireza123456w6w.github.io/Wave_form_maker_w6w/';
+const GITHUB_MAIN_ZIP_URL = 'https://github.com/Alireza123456w6w/Wave_form_maker_w6w/archive/refs/heads/main.zip';
 
 interface DocsAndGithubViewProps {
   lang: Lang;
@@ -21,7 +26,15 @@ export const DocsAndGithubView: React.FC<DocsAndGithubViewProps> = ({ lang, conf
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ config }),
       });
-      if (!resp.ok) throw new Error('Bundle error');
+      const contentType = resp.headers.get('content-type') || '';
+      if (!resp.ok || !contentType.includes('zip')) {
+        // Fallback when hosted statically on GitHub Pages
+        const a = document.createElement('a');
+        a.href = GITHUB_MAIN_ZIP_URL;
+        a.download = 'Wave_form_maker_w6w-main.zip';
+        a.click();
+        return;
+      }
       const blob = await resp.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -29,6 +42,11 @@ export const DocsAndGithubView: React.FC<DocsAndGithubViewProps> = ({ lang, conf
       a.download = 'waveform-gif-studio-github.zip';
       a.click();
       URL.revokeObjectURL(url);
+    } catch {
+      const a = document.createElement('a');
+      a.href = GITHUB_MAIN_ZIP_URL;
+      a.download = 'Wave_form_maker_w6w-main.zip';
+      a.click();
     } finally {
       setDownloadingZip(false);
     }
@@ -46,14 +64,11 @@ export const DocsAndGithubView: React.FC<DocsAndGithubViewProps> = ({ lang, conf
     URL.revokeObjectURL(url);
   };
 
-  const gitCommands = `unzip waveform-gif-studio-github.zip -d waveform-gif-studio
-cd waveform-gif-studio
-git init
-git add .
-git commit -m "feat: add Waveform GIF script and full web studio"
-git branch -M main
-git remote add origin https://github.com/YOUR_USERNAME/waveform-gif-studio.git
-git push -u origin main`;
+  const gitCommands = `git clone ${GITHUB_REPO_URL}.git
+cd Wave_form_maker_w6w
+npm install
+npm run build
+# Live GitHub Pages: ${GITHUB_PAGES_URL}`;
 
   const copyGit = async () => {
     await navigator.clipboard.writeText(gitCommands);
@@ -70,7 +85,7 @@ git push -u origin main`;
         <p className="mt-1.5 text-sm text-slate-400">{t.subtitle}</p>
       </div>
 
-      {/* GitHub Project Kit */}
+      {/* Live GitHub Pages & Repo Links + Kit */}
       <div className="rounded-xl border border-slate-800 bg-[#121722] p-6 flex flex-col gap-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="max-w-2xl">
@@ -79,7 +94,25 @@ git push -u origin main`;
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <a
-              href="/api/source/python"
+              href={GITHUB_PAGES_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 transition-colors"
+            >
+              <Globe className="h-3.5 w-3.5" />
+              <span>GitHub Pages Live</span>
+            </a>
+            <a
+              href={GITHUB_REPO_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 transition-colors"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              <span>GitHub Repo</span>
+            </a>
+            <a
+              href={assetUrl('waveform_gif.py')}
               download="waveform_gif.py"
               className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 transition-colors"
             >

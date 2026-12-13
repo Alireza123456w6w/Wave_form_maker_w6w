@@ -229,6 +229,7 @@ async function runFfmpegFramePipe(
 
     (async () => {
       try {
+        const reportEvery = Math.max(1, Math.floor(nframes / 100));
         for (let k = 0; k < nframes; k++) {
           if (closedEarly) break;
           const raw = renderFrameRgba(k);
@@ -236,7 +237,7 @@ async function runFfmpegFramePipe(
           if (!ok) {
             await new Promise<void>((res) => proc.stdin.once('drain', () => res()));
           }
-          if (k % 5 === 0 || k === nframes - 1) onProgress(k + 1);
+          if (k % reportEvery === 0 || k === nframes - 1) onProgress(k + 1);
         }
         proc.stdin.end();
       } catch (err) {
@@ -263,6 +264,7 @@ async function executeRenderJob(
 ) {
   try {
     job.status = 'running';
+    job.progress = 2;
     job.currentStep = 'در حال آماده‌سازی صدا...';
     const jobDir = path.join(JOBS_DIR, job.id);
     const filesDir = path.join(jobDir, 'files');
@@ -292,6 +294,7 @@ async function executeRenderJob(
       samples = demoSamples(sr, demoDur);
       displayName = 'demo';
     }
+    job.progress = 5;
 
     const stem = cleanStem(displayName);
     const styles: StyleName[] = cfg.styles.length ? cfg.styles : [cfg.style];
@@ -388,7 +391,10 @@ async function executeRenderJob(
 
       const onFrameProg = (doneFrames: number) => {
         const taskShare = 1 / tasks.length;
-        const pct = Math.min(99, Math.round((tIdx * taskShare + (doneFrames / ctxState.nframes) * taskShare) * 100));
+        const pct = Math.min(
+          99,
+          Math.max(5, Math.round(5 + (tIdx * taskShare + (doneFrames / ctxState.nframes) * taskShare) * 94))
+        );
         job.progress = pct;
       };
 
@@ -709,6 +715,7 @@ async function startServer() {
         '.gitignore',
         '.env.example',
         'metadata.json',
+        'public/waveform_gif.py',
       ];
       for (const rel of includeFiles) {
         const p = path.join(rootDir, rel);
@@ -731,6 +738,7 @@ async function startServer() {
       };
       addDir('src');
       addDir('public/guide-gifs');
+      addDir('.github');
 
       if (config) {
         zip.file('config.json', JSON.stringify(buildExportConfigJson(config), null, 2));
@@ -753,8 +761,22 @@ async function startServer() {
     });
   } else {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
+    });
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const mod = await vite.transformRequest('/@vite/client');
+        if (!mod) return next();
+        const patched = mod.code.replace(
+          'transport.connect(createHMRHandler(handleMessage));',
+          '/* HMR WebSocket disabled in AI Studio preview */'
+        );
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.send(patched);
+      } catch {
+        next();
+      }
     });
     app.use(vite.middlewares);
   }

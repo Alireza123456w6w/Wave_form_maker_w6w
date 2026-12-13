@@ -7,7 +7,12 @@ import {
 } from './shared/waveformConfig.ts';
 import { Lang, UI_TEXT } from './shared/i18n.ts';
 import { demoSamples } from './shared/waveformDsp.ts';
-import { fetchWavAsInt16, int16ToWavBlobUrl, sliceSamples } from './utils/audioClient.ts';
+import {
+  decodeMediaFileInBrowser,
+  fetchWavAsInt16,
+  int16ToWavBlobUrl,
+  sliceSamples,
+} from './utils/audioClient.ts';
 import { LivePreviewStage } from './components/LivePreviewStage.tsx';
 import { InspectorPanel } from './components/InspectorPanel.tsx';
 import { StylesGuideView } from './components/StylesGuideView.tsx';
@@ -87,12 +92,14 @@ export default function App() {
   }, []);
 
   const [uploadId, setUploadId] = useState<string | null>(null);
+  const [isDemo, setIsDemo] = useState<boolean>(true);
   const [mediaName, setMediaName] = useState<string>('demo_track.wav');
   const [fullSamples, setFullSamples] = useState<Int16Array>(demoTrack.samples);
   const [sampleRate, setSampleRate] = useState<number>(demoTrack.sampleRate);
   const [totalDuration, setTotalDuration] = useState<number>(demoTrack.duration);
   const [audioUrl, setAudioUrl] = useState<string>(demoTrack.audioUrl);
   const [isUploading, setIsUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -110,26 +117,89 @@ export default function App() {
 
   const handleUploadFile = async (file: File) => {
     setIsUploading(true);
+    setUploadProgress(1);
     setUploadError(null);
-    try {
-      const form = new FormData();
-      form.append('media', file);
-      const resp = await fetch('/api/probe', {
-        method: 'POST',
-        body: form,
-      });
-      const data = await resp.json();
-      if (!resp.ok) {
-        throw new Error(data.error || (lang === 'fa' ? 'خطا در آپلود فایل' : 'Upload failed'));
+    const prevAudioUrl = audioUrl;
+    const revokeOldBlob = () => {
+      if (prevAudioUrl && prevAudioUrl.startsWith('blob:') && prevAudioUrl !== demoTrack.audioUrl) {
+        URL.revokeObjectURL(prevAudioUrl);
       }
-      const decoded = await fetchWavAsInt16(data.audioUrl);
-      setUploadId(data.uploadId);
-      setMediaName(data.filename);
-      setFullSamples(decoded.samples);
-      setSampleRate(decoded.sampleRate);
-      setTotalDuration(decoded.duration || data.duration || decoded.samples.length / decoded.sampleRate);
-      setAudioUrl(data.audioUrl);
-      setConfig((prev) => ({ ...prev, start: 0 }));
+    };
+
+    try {
+      const probeRes = await new Promise<{ mode: 'server'; data: any } | { mode: 'static' }>(
+        (resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open('POST', '/api/probe');
+          xhr.upload.onprogress = (ev) => {
+            if (ev.lengthComputable && ev.total > 0) {
+              const pct = Math.max(1, Math.min(80, Math.round((ev.loaded / ev.total) * 80)));
+              setUploadProgress(pct);
+            }
+          };
+          xhr.upload.onload = () => {
+            setUploadProgress((p) => Math.max(p, 82));
+          };
+          xhr.onload = () => {
+            // Static hosts (e.g. GitHub Pages) return 404/405/HTML for /api/*
+            if (xhr.status === 404 || xhr.status === 405 || xhr.status === 501) {
+              resolve({ mode: 'static' });
+              return;
+            }
+            let parsed: any = null;
+            try {
+              parsed = JSON.parse(xhr.responseText || '{}');
+            } catch {
+              parsed = null;
+            }
+            if (xhr.status >= 200 && xhr.status < 300 && parsed?.audioUrl) {
+              resolve({ mode: 'server', data: parsed });
+            } else if (!parsed && xhr.status >= 400) {
+              resolve({ mode: 'static' });
+            } else {
+              reject(
+                new Error(
+                  parsed?.error ||
+                    (lang === 'fa' ? 'خطا در آپلود یا پردازش فایل' : 'Failed to upload or process media file')
+                )
+              );
+            }
+          };
+          xhr.onerror = () => {
+            resolve({ mode: 'static' });
+          };
+          const form = new FormData();
+          form.append('media', file);
+          xhr.send(form);
+        }
+      );
+
+      if (probeRes.mode === 'server') {
+        const data = probeRes.data;
+        setUploadProgress(92);
+        const decoded = await fetchWavAsInt16(data.audioUrl);
+        setUploadProgress(100);
+        revokeOldBlob();
+        setUploadId(data.uploadId);
+        setIsDemo(false);
+        setMediaName(data.filename);
+        setFullSamples(decoded.samples);
+        setSampleRate(decoded.sampleRate);
+        setTotalDuration(decoded.duration || data.duration || decoded.samples.length / decoded.sampleRate);
+        setAudioUrl(data.audioUrl);
+        setConfig((prev) => ({ ...prev, start: 0 }));
+      } else {
+        const decoded = await decodeMediaFileInBrowser(file, (pct) => setUploadProgress(pct));
+        revokeOldBlob();
+        setUploadId(null);
+        setIsDemo(false);
+        setMediaName(file.name);
+        setFullSamples(decoded.samples);
+        setSampleRate(decoded.sampleRate);
+        setTotalDuration(decoded.duration || decoded.samples.length / decoded.sampleRate);
+        setAudioUrl(decoded.audioUrl);
+        setConfig((prev) => ({ ...prev, start: 0 }));
+      }
     } catch (err: any) {
       setUploadError(
         err?.message ||
@@ -143,7 +213,11 @@ export default function App() {
   };
 
   const handleResetToDemo = () => {
+    if (audioUrl && audioUrl.startsWith('blob:') && audioUrl !== demoTrack.audioUrl) {
+      URL.revokeObjectURL(audioUrl);
+    }
     setUploadId(null);
+    setIsDemo(true);
     setMediaName('demo_track.wav');
     setFullSamples(demoTrack.samples);
     setSampleRate(demoTrack.sampleRate);
@@ -274,17 +348,18 @@ export default function App() {
             <div className="lg:col-span-8">
               <LivePreviewStage
                 lang={lang}
-                mediaKey={uploadId || 'demo'}
+                mediaKey={uploadId || (isDemo ? 'demo' : `${mediaName}:${totalDuration.toFixed(2)}`)}
                 samples={activeSamples}
                 sampleRate={sampleRate}
                 audioUrl={audioUrl}
                 mediaName={mediaName}
-                isDemo={!uploadId}
+                isDemo={isDemo}
                 totalDuration={totalDuration}
                 config={config}
                 onChangeConfig={setConfig}
                 onUploadFile={handleUploadFile}
                 isUploading={isUploading}
+                uploadProgress={uploadProgress}
                 uploadError={uploadError}
                 onResetToDemo={handleResetToDemo}
                 onGoToExport={() => setPage('export')}
@@ -331,6 +406,9 @@ export default function App() {
           <ExportStudioView
             lang={lang}
             uploadId={uploadId}
+            isDemo={isDemo}
+            samples={activeSamples}
+            sampleRate={sampleRate}
             mediaName={mediaName}
             config={config}
             onChangeConfig={setConfig}
