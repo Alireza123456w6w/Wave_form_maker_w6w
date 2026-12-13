@@ -713,6 +713,7 @@ async function startServer() {
         'server.ts',
         'index.html',
         '.gitignore',
+        '.npmrc',
         '.env.example',
         'metadata.json',
         'public/waveform_gif.py',
