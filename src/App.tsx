@@ -256,7 +256,7 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-[#0B0E14] text-slate-100">
       {/* Three-Zone Top Bar */}
       <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-[#0B0E14]/95 backdrop-blur">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
+        <div className="max-w-[1440px] mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-3 sm:gap-6">
           {/* Zone 1: Single-line Brand Wordmark */}
           <button
             type="button"
@@ -309,9 +309,9 @@ export default function App() {
       </header>
 
       {/* Main Content Container */}
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5 flex flex-col gap-5">
+      <main className="flex-1 min-w-0 max-w-[1440px] w-full mx-auto px-3 sm:px-6 py-5 flex flex-col gap-5 overflow-x-hidden">
         {/* Workspace Language Toolbar */}
-        <div className="flex items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="text-xs text-slate-400">
             {lang === 'fa'
               ? 'استودیو ساخت ویوفرم و اکولایزر متحرک · نسخه ۳.۲'
@@ -346,7 +346,7 @@ export default function App() {
 
         {page === 'studio' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            <div className="lg:col-span-8">
+            <div className="lg:col-span-8 min-w-0">
               <LivePreviewStage
                 lang={lang}
                 mediaKey={uploadId || (isDemo ? 'demo' : `${mediaName}:${totalDuration.toFixed(2)}`)}
@@ -366,7 +366,7 @@ export default function App() {
                 onGoToExport={() => setPage('export')}
               />
             </div>
-            <div className="lg:col-span-4">
+            <div className="lg:col-span-4 min-w-0">
               <InspectorPanel
                 lang={lang}
                 config={config}
@@ -417,6 +417,34 @@ export default function App() {
           />
         )}
       </main>
+
+      <footer className="border-t border-slate-800/80 bg-[#0B0E14] py-4 px-4 sm:px-6">
+        <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
+          <div className="flex flex-wrap items-center gap-2">
+            <span>{lang === 'fa' ? 'ساخته‌شده توسط' : 'Created by'}</span>
+            <strong className="font-mono text-white">W6W</strong>
+            <span aria-hidden="true">·</span>
+            <a
+              href="https://offers-pishnahadat.vercel.app"
+              target="_blank"
+              rel="noopener noreferrer"
+              dir="ltr"
+              className="text-sky-400 hover:text-sky-300 transition-colors"
+            >
+              offers-pishnahadat.vercel.app
+            </a>
+          </div>
+          <a
+            href="https://github.com/Alireza123456w6w/Wave_form_maker_w6w"
+            target="_blank"
+            rel="noopener noreferrer"
+            dir="ltr"
+            className="font-mono text-slate-400 hover:text-slate-200 transition-colors"
+          >
+            github.com/Alireza123456w6w/Wave_form_maker_w6w
+          </a>
+        </div>
+      </footer>
     </div>
   );
 }

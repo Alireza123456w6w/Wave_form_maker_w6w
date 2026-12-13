@@ -455,7 +455,7 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           {!isDemo && (
             <button
               type="button"

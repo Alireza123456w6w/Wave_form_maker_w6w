@@ -24,6 +24,7 @@ import { renderInBrowserStatic } from '../utils/browserExport.ts';
 interface RenderedFileInfo {
   name: string;
   url: string;
+  previewUrl?: string;
   sizeBytes: number;
   format: 'gif' | 'mov';
   style: string;
@@ -156,6 +157,7 @@ export const ExportStudioView: React.FC<ExportStudioViewProps> = ({
     if (!cur || !cur.id.startsWith('browser-')) return;
     for (const f of cur.files) {
       if (f.url.startsWith('blob:')) URL.revokeObjectURL(f.url);
+      if (f.previewUrl && f.previewUrl.startsWith('blob:')) URL.revokeObjectURL(f.previewUrl);
     }
     if (cur.zipUrl && cur.zipUrl.startsWith('blob:')) URL.revokeObjectURL(cur.zipUrl);
   };
@@ -278,7 +280,7 @@ export const ExportStudioView: React.FC<ExportStudioViewProps> = ({
       {/* Main Two-Column Export Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left: Output Settings */}
-        <div className="lg:col-span-5 rounded-xl border border-slate-800 bg-[#121722] p-5 flex flex-col gap-5">
+        <div className="lg:col-span-5 min-w-0 rounded-xl border border-slate-800 bg-[#121722] p-4 sm:p-5 flex flex-col gap-5">
           <div>
             <h2 className="text-xs font-semibold text-slate-100 mb-3">{ti.exportTab.title}</h2>
             <div className="grid grid-cols-3 gap-2 text-xs">
@@ -575,7 +577,7 @@ export const ExportStudioView: React.FC<ExportStudioViewProps> = ({
         </div>
 
         {/* Right: Output Summary, Render Trigger, Progress & Downloads */}
-        <div className="lg:col-span-7 rounded-xl border border-slate-800 bg-[#121722] p-5 flex flex-col gap-5">
+        <div className="lg:col-span-7 min-w-0 rounded-xl border border-slate-800 bg-[#121722] p-4 sm:p-5 flex flex-col gap-5">
           {/* Summary Grid */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 rounded-lg border border-slate-800 bg-[#0b0e14] p-4 text-xs">
             <div>
@@ -709,12 +711,12 @@ export const ExportStudioView: React.FC<ExportStudioViewProps> = ({
                           key={f.name}
                           className="rounded-lg border border-slate-800 bg-[#0b0e14] p-3.5 flex flex-col gap-3"
                         >
-                          <div className="flex items-center justify-between gap-3">
-                            <div className="min-w-0">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="min-w-0 flex-1">
                               <div className="font-mono text-xs font-medium text-white truncate" dir="ltr">
                                 {f.name}
                               </div>
-                              <div className="mt-1 flex items-center gap-2 text-[11px] font-mono tabular-nums text-slate-400">
+                              <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] font-mono tabular-nums text-slate-400">
                                 <span>{mb} MB</span>
                                 <span aria-hidden="true">·</span>
                                 <span>{f.frames} frames</span>
@@ -749,15 +751,37 @@ export const ExportStudioView: React.FC<ExportStudioViewProps> = ({
                             </div>
                           )}
 
-                          {f.format === 'mov' && !f.transparent && (
-                            <div className="rounded border border-slate-800/80 bg-black p-2 flex justify-center">
-                              <video
-                                src={f.url}
-                                controls
-                                loop
-                                playsInline
-                                className="max-h-40 w-auto rounded"
-                              />
+                          {f.format === 'mov' && (
+                            <div
+                              className={`rounded border border-slate-800/80 p-2 flex flex-col items-center gap-2 ${
+                                f.transparent ? 'checkerboard-bg' : 'bg-black'
+                              }`}
+                            >
+                              {f.previewUrl ? (
+                                <>
+                                  <img
+                                    src={f.previewUrl}
+                                    alt={f.name}
+                                    referrerPolicy="no-referrer"
+                                    className="max-h-32 w-auto object-contain rounded"
+                                  />
+                                  <span className="text-[11px] text-slate-300 bg-slate-900/90 px-2 py-0.5 rounded">
+                                    QuickTime MOV ({f.transparent ? 'RGBA Alpha' : 'RGB + PCM Audio'})
+                                  </span>
+                                </>
+                              ) : !f.transparent ? (
+                                <video
+                                  src={f.url}
+                                  controls
+                                  loop
+                                  playsInline
+                                  className="max-h-40 w-auto rounded"
+                                />
+                              ) : (
+                                <span className="text-[11px] text-slate-300 bg-slate-900/90 px-2 py-1 rounded">
+                                  Alpha MOV ({f.frames} frames · {f.duration.toFixed(1)}s)
+                                </span>
+                              )}
                             </div>
                           )}
                         </div>

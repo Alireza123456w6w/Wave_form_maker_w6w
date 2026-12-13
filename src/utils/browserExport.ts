@@ -9,10 +9,12 @@ import {
 } from '../shared/waveformConfig.ts';
 import { Lang } from '../shared/i18n.ts';
 import { createRenderContext } from '../shared/waveformRenderer.ts';
+import { buildQuicktimeMov } from './quicktimeMov.ts';
 
 export interface BrowserRenderedFile {
   name: string;
   url: string;
+  previewUrl?: string;
   sizeBytes: number;
   format: 'gif' | 'mov';
   style: string;
@@ -29,6 +31,19 @@ export interface BrowserRenderResult {
   note?: string;
 }
 
+function canvasToPngBytes(canvas: HTMLCanvasElement): Promise<Uint8Array> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(async (blob) => {
+      if (!blob) {
+        reject(new Error('PNG frame encoding failed'));
+        return;
+      }
+      const buf = await blob.arrayBuffer();
+      resolve(new Uint8Array(buf));
+    }, 'image/png');
+  });
+}
+
 export async function renderInBrowserStatic(
   samples: Int16Array,
   sampleRate: number,
@@ -42,6 +57,8 @@ export async function renderInBrowserStatic(
   const stem = cleanStem(displayName);
   const styles: StyleName[] = config.styles.length ? config.styles : [config.style];
   const themes: string[] = config.themes.length ? config.themes : [config.theme];
+  const formats: Array<'gif' | 'mov'> =
+    config.format === 'both' ? ['gif', 'mov'] : [config.format];
   const variants: boolean[] =
     config.transparent === 'both' ? [false, true] : [Boolean(config.transparent)];
 
@@ -57,6 +74,7 @@ export async function renderInBrowserStatic(
   interface Task {
     style: StyleName;
     themeName: string;
+    format: 'gif' | 'mov';
     transparent: boolean;
     targetName: string;
   }
@@ -72,13 +90,16 @@ export async function renderInBrowserStatic(
         .replace(/\{style\}/g, style)
         .replace(/\{theme\}/g, themeName)
         .replace(/[^\w\-.]+/g, '_');
-      for (const tr of variants) {
-        tasks.push({
-          style,
-          themeName,
-          transparent: tr,
-          targetName: `${core}${tr ? '_transparent' : ''}.gif`,
-        });
+      for (const fmt of formats) {
+        for (const tr of variants) {
+          tasks.push({
+            style,
+            themeName,
+            format: fmt,
+            transparent: tr,
+            targetName: `${core}${tr ? '_transparent' : ''}.${fmt}`,
+          });
+        }
       }
     }
   }
@@ -88,8 +109,14 @@ export async function renderInBrowserStatic(
 
   for (let tIdx = 0; tIdx < tasks.length; tIdx++) {
     const task = tasks[tIdx];
-    const delayCs = Math.max(2, Math.round(100.0 / Math.max(2, Math.min(60, config.fps))));
-    const effectiveCfg: WaveformConfig = { ...config, fps: 100.0 / delayCs };
+    const effectiveCfg: WaveformConfig = { ...config };
+    let delayCs = 4;
+    if (task.format === 'gif') {
+      delayCs = Math.max(2, Math.round(100.0 / Math.max(2, Math.min(60, config.fps))));
+      effectiveCfg.fps = 100.0 / delayCs;
+    } else {
+      effectiveCfg.fps = Math.max(2, Math.min(60, config.fps));
+    }
 
     const rctx = createRenderContext(
       samples,
@@ -102,11 +129,12 @@ export async function renderInBrowserStatic(
       analysisCache
     );
 
-    if (rctx.nframes > 10000) {
+    const frameCap = task.format === 'mov' ? 4500 : 10000;
+    if (rctx.nframes > frameCap) {
       throw new Error(
         lang === 'fa'
-          ? `تعداد فریم‌ها (${rctx.nframes}) برای پردازش مرورگر زیاد است؛ در حالت استاتیک بخش برش (seconds) را مثلاً روی ۶۰ یا ۱۲۰ ثانیه تنظیم کنید.`
-          : `Frame count (${rctx.nframes}) is too large for in-browser GIF export; set clip length (seconds) to e.g. 60–120s.`
+          ? `تعداد فریم‌ها (${rctx.nframes}) برای پردازش مستقیم مرورگر زیاد است؛ بخش برش (seconds) را کوتاه‌تر (مثلاً ۳۰ تا ۶۰ ثانیه) تنظیم کنید.`
+          : `Frame count (${rctx.nframes}) is too large for in-browser rendering; set clip length (seconds) to 30–60s.`
       );
     }
 
@@ -124,108 +152,162 @@ export async function renderInBrowserStatic(
     const outCtx = rctx.SS > 1 ? outCanvas.getContext('2d', { willReadFrequently: true }) : hiCtx;
     if (!outCtx) throw new Error('Output Canvas 2D context unavailable');
 
-    // Sample 4 frames across the clip to build a stable global palette (avoids missing colors on quiet intro frames)
-    const sampleFrames = Array.from(
-      new Set([
-        0,
-        Math.floor(rctx.nframes * 0.25),
-        Math.floor(rctx.nframes * 0.5),
-        Math.floor(rctx.nframes * 0.75),
-      ])
-    ).filter((idx) => idx >= 0 && idx < rctx.nframes);
+    if (task.format === 'gif') {
+      const sampleFrames = Array.from(
+        new Set([
+          0,
+          Math.floor(rctx.nframes * 0.25),
+          Math.floor(rctx.nframes * 0.5),
+          Math.floor(rctx.nframes * 0.75),
+        ])
+      ).filter((idx) => idx >= 0 && idx < rctx.nframes);
 
-    const frameByteLen = W * H * 4;
-    const sampleBuf = new Uint8Array(sampleFrames.length * frameByteLen);
-    for (let si = 0; si < sampleFrames.length; si++) {
-      rctx.drawFrame(hiCtx, sampleFrames[si]);
-      if (rctx.SS > 1) {
-        outCtx.clearRect(0, 0, W, H);
-        outCtx.drawImage(hiCanvas, 0, 0, W, H);
+      const frameByteLen = W * H * 4;
+      const sampleBuf = new Uint8Array(sampleFrames.length * frameByteLen);
+      for (let si = 0; si < sampleFrames.length; si++) {
+        rctx.drawFrame(hiCtx, sampleFrames[si]);
+        if (rctx.SS > 1) {
+          outCtx.clearRect(0, 0, W, H);
+          outCtx.drawImage(hiCanvas, 0, 0, W, H);
+        }
+        const img = outCtx.getImageData(0, 0, W, H);
+        const src = new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength);
+        if (task.transparent) {
+          for (let i = 0; i < src.length; i += 4) {
+            src[i + 3] = src[i + 3] < 128 ? 0 : 255;
+          }
+        }
+        sampleBuf.set(src, si * frameByteLen);
       }
-      const img = outCtx.getImageData(0, 0, W, H);
-      const src = new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength);
+
+      let sharedPalette: any;
+      let transparentIndex = 0;
       if (task.transparent) {
-        for (let i = 0; i < src.length; i += 4) {
-          src[i + 3] = src[i + 3] < 128 ? 0 : 255;
+        const pal = quantize(sampleBuf, 255, { format: 'rgba4444', oneBitAlpha: true });
+        const hasTrans = pal.some((c: any) => (c[3] ?? 255) === 0);
+        if (!hasTrans) {
+          pal.push([0, 0, 0, 0]);
+        }
+        transparentIndex = pal.findIndex((c: any) => (c[3] ?? 255) === 0);
+        sharedPalette = pal;
+      } else {
+        sharedPalette = quantize(sampleBuf, 256, { format: 'rgb565' });
+      }
+
+      const gif = GIFEncoder();
+      const delayMs = delayCs * 10;
+      const repeat = Math.max(0, Math.round(config.loop));
+
+      for (let k = 0; k < rctx.nframes; k++) {
+        rctx.drawFrame(hiCtx, k);
+        if (rctx.SS > 1) {
+          outCtx.clearRect(0, 0, W, H);
+          outCtx.drawImage(hiCanvas, 0, 0, W, H);
+        }
+        const img = outCtx.getImageData(0, 0, W, H);
+        const rgba = new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength);
+
+        if (task.transparent) {
+          for (let i = 0; i < rgba.length; i += 4) {
+            rgba[i + 3] = rgba[i + 3] < 128 ? 0 : 255;
+          }
+        }
+
+        const index = applyPalette(
+          rgba,
+          sharedPalette,
+          task.transparent ? 'rgba4444' : 'rgb565'
+        );
+
+        gif.writeFrame(index, W, H, {
+          palette: k === 0 ? sharedPalette : null,
+          delay: delayMs,
+          repeat: k === 0 ? repeat : -1,
+          transparent: task.transparent,
+          transparentIndex,
+          dispose: task.transparent ? 2 : -1,
+        });
+
+        if (k % 3 === 0 || k === rctx.nframes - 1) {
+          const share = 1 / tasks.length;
+          const pct = Math.min(96, Math.round((tIdx * share + ((k + 1) / rctx.nframes) * share) * 94));
+          onProgress(pct, `${task.targetName} (${tIdx + 1}/${tasks.length})`);
+          await new Promise((res) => setTimeout(res, 0));
         }
       }
-      sampleBuf.set(src, si * frameByteLen);
-    }
 
-    let sharedPalette: any;
-    let transparentIndex = 0;
-    if (task.transparent) {
-      const pal = quantize(sampleBuf, 255, { format: 'rgba4444', oneBitAlpha: true });
-      const hasTrans = pal.some((c: any) => (c[3] ?? 255) === 0);
-      if (!hasTrans) {
-        pal.push([0, 0, 0, 0]);
-      }
-      transparentIndex = pal.findIndex((c: any) => (c[3] ?? 255) === 0);
-      sharedPalette = pal;
-    } else {
-      sharedPalette = quantize(sampleBuf, 256, { format: 'rgb565' });
-    }
+      gif.finish();
+      const exactBytes = gif.bytes().slice();
+      const blob = new Blob([exactBytes], { type: 'image/gif' });
+      const url = URL.createObjectURL(blob);
 
-    const gif = GIFEncoder();
-    const delayMs = delayCs * 10;
-    const repeat = Math.max(0, Math.round(config.loop));
-
-    for (let k = 0; k < rctx.nframes; k++) {
-      rctx.drawFrame(hiCtx, k);
-      if (rctx.SS > 1) {
-        outCtx.clearRect(0, 0, W, H);
-        outCtx.drawImage(hiCanvas, 0, 0, W, H);
-      }
-      const img = outCtx.getImageData(0, 0, W, H);
-      const rgba = new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength);
-
-      if (task.transparent) {
-        for (let i = 0; i < rgba.length; i += 4) {
-          rgba[i + 3] = rgba[i + 3] < 128 ? 0 : 255;
-        }
-      }
-
-      const index = applyPalette(
-        rgba,
-        sharedPalette,
-        task.transparent ? 'rgba4444' : 'rgb565'
-      );
-
-      gif.writeFrame(index, W, H, {
-        palette: k === 0 ? sharedPalette : null,
-        delay: delayMs,
-        repeat: k === 0 ? repeat : -1,
+      rawBuffers.push({ name: task.targetName, bytes: exactBytes });
+      renderedFiles.push({
+        name: task.targetName,
+        url,
+        sizeBytes: exactBytes.byteLength,
+        format: 'gif',
+        style: task.style,
+        theme: task.themeName,
         transparent: task.transparent,
-        transparentIndex,
-        dispose: task.transparent ? 2 : -1,
+        frames: rctx.nframes,
+        duration: rctx.dur,
       });
+    } else {
+      // Pure TypeScript QuickTime (.mov) PNG-in-MOV + 16-bit PCM ('sowt') audio muxer
+      const pngFrames: Uint8Array[] = [];
+      for (let k = 0; k < rctx.nframes; k++) {
+        rctx.drawFrame(hiCtx, k);
+        if (rctx.SS > 1) {
+          outCtx.clearRect(0, 0, W, H);
+          outCtx.drawImage(hiCanvas, 0, 0, W, H);
+        }
+        const pngBytes = await canvasToPngBytes(outCanvas);
+        pngFrames.push(pngBytes);
 
-      if (k % 3 === 0 || k === rctx.nframes - 1) {
-        const share = 1 / tasks.length;
-        const pct = Math.min(99, Math.round((tIdx * share + ((k + 1) / rctx.nframes) * share) * 95));
-        onProgress(pct, `${task.targetName} (${tIdx + 1}/${tasks.length})`);
-        await new Promise((res) => setTimeout(res, 0));
+        if (k % 2 === 0 || k === rctx.nframes - 1) {
+          const share = 1 / tasks.length;
+          const pct = Math.min(95, Math.round((tIdx * share + ((k + 1) / rctx.nframes) * share) * 92));
+          onProgress(pct, `${task.targetName} (${tIdx + 1}/${tasks.length})`);
+          await new Promise((res) => setTimeout(res, 0));
+        }
       }
+
+      const withAudio =
+        config.mov.audio === true || (config.mov.audio === 'solid' && !task.transparent);
+      const repeatCount = Math.max(1, Math.min(50, Math.round(config.mov.repeat || 1)));
+      const movRaw = buildQuicktimeMov({
+        width: W,
+        height: H,
+        fps: rctx.fps,
+        transparent: task.transparent,
+        pngFrames,
+        audioSamples: withAudio ? samples : null,
+        audioSampleRate: sampleRate,
+        repeat: repeatCount,
+      });
+      const movBytes = movRaw.slice();
+      const movBlob = new Blob([movBytes], { type: 'video/quicktime' });
+      const movUrl = URL.createObjectURL(movBlob);
+
+      // Middle frame preview image for browsers that don't natively preview QuickTime PNG codec in <video>
+      const midPng = pngFrames[Math.min(pngFrames.length - 1, Math.floor(pngFrames.length / 2))];
+      const previewUrl = URL.createObjectURL(new Blob([midPng.slice()], { type: 'image/png' }));
+
+      rawBuffers.push({ name: task.targetName, bytes: movBytes });
+      renderedFiles.push({
+        name: task.targetName,
+        url: movUrl,
+        previewUrl,
+        sizeBytes: movBytes.byteLength,
+        format: 'mov',
+        style: task.style,
+        theme: task.themeName,
+        transparent: task.transparent,
+        frames: rctx.nframes * repeatCount,
+        duration: rctx.dur * repeatCount,
+      });
     }
-
-    gif.finish();
-    const raw = gif.bytes();
-    const exactBytes = raw.slice();
-    const blob = new Blob([exactBytes], { type: 'image/gif' });
-    const url = URL.createObjectURL(blob);
-
-    rawBuffers.push({ name: task.targetName, bytes: exactBytes });
-    renderedFiles.push({
-      name: task.targetName,
-      url,
-      sizeBytes: exactBytes.byteLength,
-      format: 'gif',
-      style: task.style,
-      theme: task.themeName,
-      transparent: task.transparent,
-      frames: rctx.nframes,
-      duration: rctx.dur,
-    });
   }
 
   let zipName: string | undefined;
@@ -249,8 +331,8 @@ export async function renderInBrowserStatic(
     note:
       config.format !== 'gif'
         ? lang === 'fa'
-          ? 'در نسخه استاتیک GitHub Pages خروجی استاندارد GIF (عادی و شفاف) مستقیماً در مرورگر ساخته می‌شود. برای رندر فایل MOV با صدای اصلی، از سرور Node.js/FFmpeg یا اسکریپت پایتون استفاده کنید.'
-          : 'In static GitHub Pages mode, standard solid & transparent GIFs are rendered directly in your browser. For MOV video with muxed audio, run the Node.js/FFmpeg server or Python CLI script.'
+          ? 'فایل‌های .mov در نسخه مرورگر با کدک استاندارد QuickTime PNG (بدون افت کیفیت و با پشتیبانی کامل از کانال آلفای شفاف و صدای اصلی) ساخته شدند و مستقیماً در نرم‌افزارهای تدوین و پلیرهایی مثل VLC و QuickTime قابل استفاده هستند.'
+          : '.mov files in browser mode are built using lossless QuickTime PNG (with 32-bit RGBA alpha transparency and PCM audio) ready for Premiere, DaVinci, CapCut, VLC, and QuickTime.'
         : undefined,
   };
 }
