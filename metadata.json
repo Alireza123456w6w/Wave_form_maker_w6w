@@ -1,0 +1,6 @@
+{
+  "name": "Waveform GIF Studio",
+  "description": "استودیو آنلاین ساخت ویوفرم و اکولایزر متحرک (GIF و MOV شفاف) از فایل‌های صوتی و ویدیویی با تمامی ۱۴ سبک و ۳۴ تم رنگی.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

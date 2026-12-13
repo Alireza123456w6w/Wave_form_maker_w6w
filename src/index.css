@@ -1,0 +1,49 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-sans: "Vazirmatn", "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #0b0e14;
+    color: #f1f5f9;
+  }
+
+  code, pre, .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.checkerboard-bg {
+  background-color: #1a202c;
+  background-image:
+    linear-gradient(45deg, #242c3d 25%, transparent 25%),
+    linear-gradient(-45deg, #242c3d 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #242c3d 75%),
+    linear-gradient(-45deg, transparent 75%, #242c3d 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+/* Custom slim scrollbar for studio inspector */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #273244;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #38465e;
+}
