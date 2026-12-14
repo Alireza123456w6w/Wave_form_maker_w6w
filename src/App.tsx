@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Globe } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Globe, RotateCcw } from 'lucide-react';
 import {
   StyleName,
   WaveformConfig,
   createDefaultConfig,
+  parseSize,
 } from './shared/waveformConfig.ts';
 import { Lang, UI_TEXT } from './shared/i18n.ts';
 import { demoSamples } from './shared/waveformDsp.ts';
@@ -13,7 +14,7 @@ import {
   int16ToWavBlobUrl,
   sliceSamples,
 } from './utils/audioClient.ts';
-import { LivePreviewStage } from './components/LivePreviewStage.tsx';
+import { LivePreviewStage, clearPersistentDspCache } from './components/LivePreviewStage.tsx';
 import { InspectorPanel } from './components/InspectorPanel.tsx';
 import { StylesGuideView } from './components/StylesGuideView.tsx';
 import { ThemesGuideView } from './components/ThemesGuideView.tsx';
@@ -101,6 +102,10 @@ export default function App() {
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [resetEpoch, setResetEpoch] = useState(0);
+  const [resetConfirming, setResetConfirming] = useState(false);
+  const [resetClearedDone, setResetClearedDone] = useState(false);
+  const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     try {
@@ -228,18 +233,60 @@ export default function App() {
     setConfig((prev) => ({ ...prev, start: 0, seconds: 0 }));
   };
 
+  const handleFullResetAll = () => {
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    clearPersistentDspCache();
+    if (audioUrl && audioUrl.startsWith('blob:') && audioUrl !== demoTrack.audioUrl) {
+      URL.revokeObjectURL(audioUrl);
+    }
+    setUploadId(null);
+    setIsDemo(true);
+    setMediaName('demo_track.wav');
+    setFullSamples(demoTrack.samples);
+    setSampleRate(demoTrack.sampleRate);
+    setTotalDuration(demoTrack.duration);
+    setAudioUrl(demoTrack.audioUrl);
+    setIsUploading(false);
+    setUploadProgress(0);
+    setUploadError(null);
+    setConfig(createDefaultConfig());
+    setResetEpoch((e) => e + 1);
+    setResetConfirming(false);
+    setResetClearedDone(true);
+    if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+    resetTimerRef.current = setTimeout(() => setResetClearedDone(false), 2600);
+  };
+
+  const onClickToolbarReset = () => {
+    if (!resetConfirming) {
+      setResetConfirming(true);
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = setTimeout(() => setResetConfirming(false), 4000);
+      return;
+    }
+    handleFullResetAll();
+  };
+
   const handleSelectStyleFromGuide = (style: StyleName) => {
-    setConfig((prev) => ({
-      ...prev,
-      style,
-      styles: [style],
-      size:
-        style === 'radial' && prev.size === '720x180'
-          ? '500x500'
-          : style !== 'radial' && prev.size === '500x500'
-          ? '720x180'
-          : prev.size,
-    }));
+    setConfig((prev) => {
+      const [pw, ph] = parseSize(prev.size);
+      const isWideOrTall = pw > ph * 1.25 || ph > pw * 1.25;
+      return {
+        ...prev,
+        style,
+        styles: [style],
+        size:
+          style === 'radial' && isWideOrTall
+            ? '500x500'
+            : style !== 'radial' && prev.size === '500x500'
+            ? '720x180'
+            : prev.size,
+      };
+    });
     setPage('studio');
   };
 
@@ -317,30 +364,57 @@ export default function App() {
               ? 'استودیو ساخت ویوفرم و اکولایزر متحرک · نسخه ۳.۲'
               : 'Animated Waveform & Spectrum GIF/MOV Studio · v3.2'}
           </div>
-          <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-[#121722] p-1 shrink-0">
-            <Globe className="h-3.5 w-3.5 text-slate-400 mx-1.5" />
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setLang('fa')}
-              className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                lang === 'fa'
-                  ? 'bg-sky-500 text-slate-950 font-semibold'
-                  : 'text-slate-400 hover:text-slate-200'
+              onClick={onClickToolbarReset}
+              className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                resetClearedDone
+                  ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
+                  : resetConfirming
+                  ? 'border-red-500/70 bg-red-500/15 text-red-200'
+                  : 'border-slate-800 bg-[#121722] text-slate-300 hover:border-slate-600 hover:text-white'
               }`}
             >
-              فارسی
+              {resetClearedDone ? (
+                <Check className="h-3.5 w-3.5" />
+              ) : (
+                <RotateCcw className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {resetClearedDone
+                  ? t.inspector.resetAllDone
+                  : resetConfirming
+                  ? t.inspector.resetAllConfirm
+                  : t.inspector.resetAll}
+              </span>
             </button>
-            <button
-              type="button"
-              onClick={() => setLang('en')}
-              className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                lang === 'en'
-                  ? 'bg-sky-500 text-slate-950 font-semibold'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              English
-            </button>
+
+            <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-[#121722] p-1 shrink-0">
+              <Globe className="h-3.5 w-3.5 text-slate-400 mx-1.5" />
+              <button
+                type="button"
+                onClick={() => setLang('fa')}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  lang === 'fa'
+                    ? 'bg-sky-500 text-slate-950 font-semibold'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                فارسی
+              </button>
+              <button
+                type="button"
+                onClick={() => setLang('en')}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  lang === 'en'
+                    ? 'bg-sky-500 text-slate-950 font-semibold'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                English
+              </button>
+            </div>
           </div>
         </div>
 
@@ -348,6 +422,7 @@ export default function App() {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <div className="lg:col-span-8 min-w-0">
               <LivePreviewStage
+                key={`stage-${resetEpoch}`}
                 lang={lang}
                 mediaKey={uploadId || (isDemo ? 'demo' : `${mediaName}:${totalDuration.toFixed(2)}`)}
                 samples={activeSamples}
@@ -368,11 +443,12 @@ export default function App() {
             </div>
             <div className="lg:col-span-4 min-w-0">
               <InspectorPanel
+                key={`insp-${resetEpoch}`}
                 lang={lang}
                 config={config}
                 mediaName={mediaName}
                 onChange={setConfig}
-                onResetAll={() => setConfig(createDefaultConfig())}
+                onResetAll={handleFullResetAll}
                 onOpenExport={() => setPage('export')}
               />
             </div>
@@ -405,6 +481,7 @@ export default function App() {
 
         {page === 'export' && (
           <ExportStudioView
+            key={`export-${resetEpoch}`}
             lang={lang}
             uploadId={uploadId}
             isDemo={isDemo}

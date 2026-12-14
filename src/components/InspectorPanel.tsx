@@ -5,13 +5,17 @@ import {
   ENGINE,
   STYLES,
   StyleName,
-  TEXT_POSITIONS,
   THEMES,
   THEME_FA,
   WaveformConfig,
   buildExportConfigJson,
+  clamp,
   createDefaultConfig,
   generateCliCommand,
+  normalizeHexColor,
+  parseColor,
+  resolveTheme,
+  rgbToHex,
   styleParams,
 } from '../shared/waveformConfig.ts';
 import { Lang, THEME_EN, UI_TEXT } from '../shared/i18n.ts';
@@ -105,40 +109,56 @@ const ToggleRow: React.FC<{
 const ColorField: React.FC<{
   label: string;
   value: string | null;
+  fallbackHex: string;
   placeholder: string;
   onChange: (val: string | null) => void;
-}> = ({ label, value, placeholder, onChange }) => (
-  <div className="flex items-center justify-between gap-2 text-xs">
-    <span className="text-slate-300">{label}</span>
-    <div className="flex items-center gap-1.5" dir="ltr">
-      <input
-        type="color"
-        value={value && /^#?[0-9a-fA-F]{6}$/.test(value) ? (value.startsWith('#') ? value : `#${value}`) : '#000000'}
-        onChange={(e) => onChange(e.target.value)}
-        className="h-6 w-7 cursor-pointer rounded border border-slate-700 bg-transparent p-0"
-      />
-      <input
-        type="text"
-        value={value || ''}
-        placeholder={placeholder}
-        onChange={(e) => {
-          const v = e.target.value.trim();
-          onChange(v === '' ? null : v);
-        }}
-        className="w-20 rounded border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] font-mono text-slate-200 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
-      />
-      {value && (
-        <button
-          type="button"
-          onClick={() => onChange(null)}
-          className="text-slate-500 hover:text-slate-200"
+}> = ({ label, value, fallbackHex, placeholder, onChange }) => {
+  const pickerHex = normalizeHexColor(value, fallbackHex);
+  const hasCustom = Boolean(value && parseColor(value));
+  return (
+    <div className="flex items-center justify-between gap-2 text-xs">
+      <span className="text-slate-300">{label}</span>
+      <div className="flex items-center gap-1.5" dir="ltr">
+        <label
+          title={pickerHex}
+          className="relative h-6 w-8 cursor-pointer rounded border border-slate-600 overflow-hidden shrink-0 shadow-inner"
+          style={{ backgroundColor: pickerHex }}
         >
-          <RotateCcw className="h-3 w-3" />
-        </button>
-      )}
+          <input
+            type="color"
+            value={pickerHex}
+            onInput={(e) => onChange((e.target as HTMLInputElement).value)}
+            onChange={(e) => onChange(e.target.value)}
+            className="absolute inset-0 h-full w-full opacity-0 cursor-pointer"
+          />
+        </label>
+        <input
+          type="text"
+          value={value || ''}
+          placeholder={hasCustom ? pickerHex : `${placeholder} (${fallbackHex})`}
+          onChange={(e) => {
+            const v = e.target.value.trim();
+            if (v === '') {
+              onChange(null);
+            } else {
+              onChange(v.startsWith('#') || /^[0-9a-fA-F]{3,6}$/.test(v) ? (v.startsWith('#') ? v : `#${v}`) : v);
+            }
+          }}
+          className="w-24 rounded border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] font-mono text-slate-200 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+        />
+        {value && (
+          <button
+            type="button"
+            onClick={() => onChange(null)}
+            className="text-slate-500 hover:text-slate-200"
+          >
+            <RotateCcw className="h-3 w-3" />
+          </button>
+        )}
+      </div>
     </div>
-  </div>
-);
+  );
+};
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   lang,
@@ -160,6 +180,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const t = UI_TEXT[lang].inspector;
   const eng = ENGINE[config.style];
   const { vis: effVis, an: effAn } = styleParams(config, config.style);
+  const activeThemeName = config.theme === 'random' ? 'neon' : config.theme;
+  const resolvedTheme = resolveTheme(config, activeThemeName);
 
   const setNullableVis = (section: 'fence' | 'radial' | 'siri' | 'area', key: string, val: any) => {
     onChange((prev) => ({
@@ -864,42 +886,49 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <ColorField
                 label={t.colorLabels.bg}
                 value={config.colors.bg}
+                fallbackHex={rgbToHex(resolvedTheme.bg)}
                 placeholder={t.themePlaceholder}
                 onChange={(v) => onChange((p) => ({ ...p, colors: { ...p.colors, bg: v } }))}
               />
               <ColorField
                 label={t.colorLabels.bg2}
                 value={config.colors.bg2}
+                fallbackHex={resolvedTheme.bg2 ? rgbToHex(resolvedTheme.bg2) : rgbToHex(resolvedTheme.bg)}
                 placeholder={t.themePlaceholder}
                 onChange={(v) => onChange((p) => ({ ...p, colors: { ...p.colors, bg2: v } }))}
               />
               <ColorField
                 label={t.colorLabels.main}
                 value={config.colors.main}
+                fallbackHex={rgbToHex(resolvedTheme.main)}
                 placeholder={t.themePlaceholder}
                 onChange={(v) => onChange((p) => ({ ...p, colors: { ...p.colors, main: v } }))}
               />
               <ColorField
                 label={t.colorLabels.accent}
                 value={config.colors.accent}
+                fallbackHex={rgbToHex(resolvedTheme.accent)}
                 placeholder={t.themePlaceholder}
                 onChange={(v) => onChange((p) => ({ ...p, colors: { ...p.colors, accent: v } }))}
               />
               <ColorField
                 label={t.colorLabels.dim}
                 value={config.colors.dim}
+                fallbackHex={rgbToHex(resolvedTheme.dim)}
                 placeholder={t.themePlaceholder}
                 onChange={(v) => onChange((p) => ({ ...p, colors: { ...p.colors, dim: v } }))}
               />
               <ColorField
                 label={t.colorLabels.glow}
                 value={config.colors.glow}
+                fallbackHex={rgbToHex(resolvedTheme.glow)}
                 placeholder={t.themePlaceholder}
                 onChange={(v) => onChange((p) => ({ ...p, colors: { ...p.colors, glow: v } }))}
               />
               <ColorField
                 label={t.colorLabels.text}
                 value={config.colors.text}
+                fallbackHex={rgbToHex(resolvedTheme.text)}
                 placeholder={t.themePlaceholder}
                 onChange={(v) => onChange((p) => ({ ...p, colors: { ...p.colors, text: v } }))}
               />
@@ -926,18 +955,32 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 </button>
               </div>
               <div className="grid grid-cols-3 gap-2 text-[11px] text-slate-400" dir="ltr">
-                <label className="flex items-center justify-between rounded border border-slate-800 bg-slate-900 px-2 py-1">
-                  <span>bg</span>
-                  <input type="color" value={newThemeBg} onChange={(e) => setNewThemeBg(e.target.value)} className="h-4 w-5 bg-transparent border-0" />
-                </label>
-                <label className="flex items-center justify-between rounded border border-slate-800 bg-slate-900 px-2 py-1">
-                  <span>main</span>
-                  <input type="color" value={newThemeMain} onChange={(e) => setNewThemeMain(e.target.value)} className="h-4 w-5 bg-transparent border-0" />
-                </label>
-                <label className="flex items-center justify-between rounded border border-slate-800 bg-slate-900 px-2 py-1">
-                  <span>accent</span>
-                  <input type="color" value={newThemeAccent} onChange={(e) => setNewThemeAccent(e.target.value)} className="h-4 w-5 bg-transparent border-0" />
-                </label>
+                {(
+                  [
+                    ['bg', newThemeBg, setNewThemeBg],
+                    ['main', newThemeMain, setNewThemeMain],
+                    ['accent', newThemeAccent, setNewThemeAccent],
+                  ] as const
+                ).map(([lbl, hex, setter]) => (
+                  <label
+                    key={lbl}
+                    className="flex items-center justify-between rounded border border-slate-800 bg-slate-900 px-2 py-1.5 cursor-pointer"
+                  >
+                    <span>{lbl}</span>
+                    <span
+                      className="relative h-4 w-6 rounded border border-slate-600 overflow-hidden shrink-0"
+                      style={{ backgroundColor: hex }}
+                    >
+                      <input
+                        type="color"
+                        value={hex}
+                        onInput={(e) => setter((e.target as HTMLInputElement).value)}
+                        onChange={(e) => setter(e.target.value)}
+                        className="absolute inset-0 h-full w-full opacity-0 cursor-pointer"
+                      />
+                    </span>
+                  </label>
+                ))}
               </div>
               {Object.keys(config.custom_themes || {}).length > 0 && (
                 <div className="flex flex-wrap gap-1.5 pt-1">
@@ -1275,6 +1318,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   <ColorField
                     label={t.overlay.progressColor}
                     value={config.progress_bar.color}
+                    fallbackHex={rgbToHex(resolvedTheme.prog)}
                     placeholder={t.themePlaceholder}
                     onChange={(v) =>
                       onChange((p) => ({ ...p, progress_bar: { ...p.progress_bar, color: v } }))
@@ -1304,25 +1348,228 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-slate-200"
                     />
                   </div>
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-slate-300">{t.overlay.textPos}</span>
-                    <select
-                      value={config.text.position}
-                      onChange={(e) =>
+
+                  {/* Interactive 3x3 Anchor Grid + Custom Frame Pad */}
+                  <div className="flex flex-col gap-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-300">{t.overlay.textPos}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChange((p) => ({
+                            ...p,
+                            text: {
+                              ...p.text,
+                              position: 'top-left',
+                              x: 0.5,
+                              y: 0.14,
+                              align: 'auto',
+                              offset_x: 0,
+                              offset_y: 0,
+                            },
+                          }))
+                        }
+                        className="text-[11px] text-slate-400 hover:text-white flex items-center gap-1"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        <span>{t.overlay.textResetPos}</span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5" dir="ltr">
+                      {(
+                        [
+                          'top-left',
+                          'top',
+                          'top-right',
+                          'left',
+                          'center',
+                          'right',
+                          'bottom-left',
+                          'bottom',
+                          'bottom-right',
+                        ] as const
+                      ).map((tp) => (
+                        <button
+                          key={tp}
+                          type="button"
+                          onClick={() =>
+                            onChange((p) => ({
+                              ...p,
+                              text: { ...p.text, position: tp },
+                            }))
+                          }
+                          className={`py-1.5 px-1 rounded border text-[11px] font-mono transition-colors cursor-pointer ${
+                            config.text.position === tp
+                              ? 'border-sky-500 bg-sky-500/20 text-sky-300 font-semibold'
+                              : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          {tp}
+                        </button>
+                      ))}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() =>
                         onChange((p) => ({
                           ...p,
-                          text: { ...p.text, position: e.target.value as any },
+                          text: { ...p.text, position: 'custom' },
                         }))
                       }
-                      className="rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-slate-200"
+                      className={`w-full py-1.5 rounded border text-xs font-medium transition-colors cursor-pointer ${
+                        config.text.position === 'custom'
+                          ? 'border-sky-500 bg-sky-500/20 text-sky-300'
+                          : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700'
+                      }`}
                     >
-                      {TEXT_POSITIONS.map((tp) => (
-                        <option key={tp} value={tp}>
-                          {tp}
-                        </option>
-                      ))}
-                    </select>
+                      {t.overlay.textPosCustom}
+                    </button>
+
+                    {/* Clickable XY Frame Locator */}
+                    <div
+                      dir="ltr"
+                      onClick={(e) => {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const rx = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+                        const ry = clamp((e.clientY - rect.top) / Math.max(1, rect.height), 0, 1);
+                        onChange((p) => ({
+                          ...p,
+                          text: {
+                            ...p.text,
+                            position: 'custom',
+                            x: Number(rx.toFixed(2)),
+                            y: Number(ry.toFixed(2)),
+                          },
+                        }));
+                      }}
+                      title={t.overlay.textPosHint}
+                      className="relative h-20 w-full rounded-lg border border-slate-700 bg-[#080b11] cursor-crosshair overflow-hidden select-none"
+                    >
+                      <div className="absolute inset-x-0 top-1/2 border-t border-dashed border-slate-800" />
+                      <div className="absolute inset-y-0 left-1/2 border-l border-dashed border-slate-800" />
+                      {(() => {
+                        const pos = config.text.position;
+                        const px =
+                          pos === 'custom'
+                            ? clamp(config.text.x ?? 0.5, 0, 1) * 100
+                            : pos.endsWith('left')
+                            ? 10
+                            : pos.endsWith('right')
+                            ? 90
+                            : 50;
+                        const py =
+                          pos === 'custom'
+                            ? clamp(config.text.y ?? 0.14, 0, 1) * 100
+                            : pos.startsWith('top')
+                            ? 16
+                            : pos.startsWith('bottom')
+                            ? 84
+                            : 50;
+                        return (
+                          <span
+                            className="absolute h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-sky-400 ring-4 ring-sky-400/25 shadow"
+                            style={{ left: `${px}%`, top: `${py}%` }}
+                          />
+                        );
+                      })()}
+                      <span className="absolute bottom-1 right-2 text-[10px] font-mono text-slate-500">
+                        {config.text.position === 'custom'
+                          ? `${Math.round((config.text.x ?? 0.5) * 100)}%, ${Math.round((config.text.y ?? 0.14) * 100)}%`
+                          : config.text.position}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500">{t.overlay.textPosHint}</p>
+
+                    {config.text.position === 'custom' && (
+                      <div className="flex flex-col gap-2.5 rounded-lg border border-slate-800/80 bg-[#0b0e14] p-2.5">
+                        <SliderRow
+                          label={t.overlay.textX}
+                          value={Math.round((config.text.x ?? 0.5) * 100)}
+                          min={0}
+                          max={100}
+                          step={1}
+                          unit="%"
+                          onChange={(v) =>
+                            onChange((p) => ({ ...p, text: { ...p.text, x: v / 100 } }))
+                          }
+                        />
+                        <SliderRow
+                          label={t.overlay.textY}
+                          value={Math.round((config.text.y ?? 0.14) * 100)}
+                          min={0}
+                          max={100}
+                          step={1}
+                          unit="%"
+                          onChange={(v) =>
+                            onChange((p) => ({ ...p, text: { ...p.text, y: v / 100 } }))
+                          }
+                        />
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between text-xs pt-0.5">
+                      <span className="text-slate-300">{t.overlay.textAlign}</span>
+                      <div className="grid grid-cols-4 gap-1">
+                        {(
+                          [
+                            ['auto', t.overlay.alignAuto],
+                            ['left', t.overlay.alignLeft],
+                            ['center', t.overlay.alignCenter],
+                            ['right', t.overlay.alignRight],
+                          ] as const
+                        ).map(([val, lbl]) => (
+                          <button
+                            key={val}
+                            type="button"
+                            onClick={() =>
+                              onChange((p) => ({ ...p, text: { ...p.text, align: val } }))
+                            }
+                            className={`px-2 py-1 rounded border text-[11px] cursor-pointer ${
+                              (config.text.align || 'auto') === val
+                                ? 'border-sky-500 bg-sky-500/20 text-sky-300'
+                                : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            {lbl}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <SliderRow
+                      label={t.overlay.textOffsetX}
+                      value={Math.round((config.text.offset_x ?? 0) * 100)}
+                      min={-40}
+                      max={40}
+                      step={1}
+                      unit="%"
+                      isDefault={(config.text.offset_x ?? 0) === 0}
+                      onReset={() =>
+                        onChange((p) => ({ ...p, text: { ...p.text, offset_x: 0 } }))
+                      }
+                      onChange={(v) =>
+                        onChange((p) => ({ ...p, text: { ...p.text, offset_x: v / 100 } }))
+                      }
+                    />
+                    <SliderRow
+                      label={t.overlay.textOffsetY}
+                      value={Math.round((config.text.offset_y ?? 0) * 100)}
+                      min={-40}
+                      max={40}
+                      step={1}
+                      unit="%"
+                      isDefault={(config.text.offset_y ?? 0) === 0}
+                      onReset={() =>
+                        onChange((p) => ({ ...p, text: { ...p.text, offset_y: 0 } }))
+                      }
+                      onChange={(v) =>
+                        onChange((p) => ({ ...p, text: { ...p.text, offset_y: v / 100 } }))
+                      }
+                    />
                   </div>
+
                   <SliderRow
                     label={t.overlay.textSize}
                     value={config.text.size}
@@ -1334,6 +1581,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   <ColorField
                     label={t.overlay.textColor}
                     value={config.text.color}
+                    fallbackHex={rgbToHex(resolvedTheme.text)}
                     placeholder={t.themePlaceholder}
                     onChange={(v) => onChange((p) => ({ ...p, text: { ...p.text, color: v } }))}
                   />

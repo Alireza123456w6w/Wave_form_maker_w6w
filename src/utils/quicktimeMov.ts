@@ -126,13 +126,16 @@ export interface QuicktimeMovOptions {
   repeat?: number;
 }
 
-/**
- * Builds a complete, self-contained QuickTime (.mov) file as a Uint8Array.
- * - Video track uses 'png ' codec (depth=32 for RGBA alpha, depth=24 for solid RGB)
- * - Optional audio track uses 'sowt' (16-bit little-endian PCM mono)
- * - Supports clip repeat count cleanly without duplicating PNG frame buffers when possible
- */
-export function buildQuicktimeMov(opts: QuicktimeMovOptions): Uint8Array {
+interface QuicktimeMovParts {
+  ftypAndMdatHeader: Uint8Array;
+  pngFrames: Uint8Array[];
+  repeat: number;
+  singleAudioBytes: Uint8Array | null;
+  moovAtom: Uint8Array;
+  totalBytes: number;
+}
+
+function prepareQuicktimeMovParts(opts: QuicktimeMovOptions): QuicktimeMovParts {
   const { width, height, fps, transparent, pngFrames } = opts;
   const repeat = Math.max(1, Math.min(50, Math.round(opts.repeat || 1)));
   if (!pngFrames.length) {
@@ -477,35 +480,75 @@ export function buildQuicktimeMov(opts: QuicktimeMovOptions): Uint8Array {
     for (const tr of tracks) w.bytes(tr);
   });
 
-  // Assemble exact final buffer: [ftyp][mdat header][video frames][audio][moov]
-  const totalBytes = ftypAtom.length + mdatHeaderSize + mdatPayloadSize + moovAtom.length;
-  const out = new Uint8Array(totalBytes);
+  const ftypAndMdatHeader = new Uint8Array(ftypAtom.length + mdatHeaderSize);
+  ftypAndMdatHeader.set(ftypAtom, 0);
+  const mdatHeadView = new DataView(ftypAndMdatHeader.buffer, ftypAtom.length, 8);
+  mdatHeadView.setUint32(0, mdatHeaderSize + mdatPayloadSize, false);
+  ftypAndMdatHeader[ftypAtom.length + 4] = 'm'.charCodeAt(0);
+  ftypAndMdatHeader[ftypAtom.length + 5] = 'd'.charCodeAt(0);
+  ftypAndMdatHeader[ftypAtom.length + 6] = 'a'.charCodeAt(0);
+  ftypAndMdatHeader[ftypAtom.length + 7] = 't'.charCodeAt(0);
+
+  const totalBytes = ftypAndMdatHeader.length + mdatPayloadSize + moovAtom.length;
+  return {
+    ftypAndMdatHeader,
+    pngFrames,
+    repeat,
+    singleAudioBytes,
+    moovAtom,
+    totalBytes,
+  };
+}
+
+/**
+ * Zero-copy chunked Blob builder for large/long QuickTime (.mov) exports in browsers.
+ */
+export function buildQuicktimeMovBlob(opts: QuicktimeMovOptions): { blob: Blob; sizeBytes: number } {
+  const parts = prepareQuicktimeMovParts(opts);
+  const blobParts: BlobPart[] = [parts.ftypAndMdatHeader.slice()];
+  for (let r = 0; r < parts.repeat; r++) {
+    for (let k = 0; k < parts.pngFrames.length; k++) {
+      const f = parts.pngFrames[k];
+      blobParts.push(new Uint8Array(f.buffer as ArrayBuffer, f.byteOffset, f.byteLength));
+    }
+  }
+  if (parts.singleAudioBytes) {
+    const ab = parts.singleAudioBytes;
+    for (let r = 0; r < parts.repeat; r++) {
+      blobParts.push(new Uint8Array(ab.buffer as ArrayBuffer, ab.byteOffset, ab.byteLength));
+    }
+  }
+  blobParts.push(parts.moovAtom.slice());
+  return {
+    blob: new Blob(blobParts, { type: 'video/quicktime' }),
+    sizeBytes: parts.totalBytes,
+  };
+}
+
+/**
+ * Builds a complete, self-contained QuickTime (.mov) file as a contiguous Uint8Array.
+ */
+export function buildQuicktimeMov(opts: QuicktimeMovOptions): Uint8Array {
+  const parts = prepareQuicktimeMovParts(opts);
+  const out = new Uint8Array(parts.totalBytes);
   let writePos = 0;
 
-  out.set(ftypAtom, writePos);
-  writePos += ftypAtom.length;
+  out.set(parts.ftypAndMdatHeader, writePos);
+  writePos += parts.ftypAndMdatHeader.length;
 
-  const mdatHeadView = new DataView(out.buffer, writePos, 8);
-  mdatHeadView.setUint32(0, mdatHeaderSize + mdatPayloadSize, false);
-  out[writePos + 4] = 'm'.charCodeAt(0);
-  out[writePos + 5] = 'd'.charCodeAt(0);
-  out[writePos + 6] = 'a'.charCodeAt(0);
-  out[writePos + 7] = 't'.charCodeAt(0);
-  writePos += 8;
-
-  for (let r = 0; r < repeat; r++) {
-    for (let k = 0; k < singleFrames; k++) {
-      out.set(pngFrames[k], writePos);
-      writePos += pngFrames[k].length;
+  for (let r = 0; r < parts.repeat; r++) {
+    for (let k = 0; k < parts.pngFrames.length; k++) {
+      out.set(parts.pngFrames[k], writePos);
+      writePos += parts.pngFrames[k].length;
     }
   }
-  if (hasAudio && singleAudioBytes) {
-    for (let r = 0; r < repeat; r++) {
-      out.set(singleAudioBytes, writePos);
-      writePos += singleAudioBytes.length;
+  if (parts.singleAudioBytes) {
+    for (let r = 0; r < parts.repeat; r++) {
+      out.set(parts.singleAudioBytes, writePos);
+      writePos += parts.singleAudioBytes.length;
     }
   }
 
-  out.set(moovAtom, writePos);
+  out.set(parts.moovAtom, writePos);
   return out;
 }

@@ -181,11 +181,30 @@ function decodePcmAudioAsync(filePath: string, sr: number, start: number, second
         reject(new Error('صدایی در این بازه زمانی یافت نشد.'));
         return;
       }
-      const buf = Buffer.concat(chunks, totalBytes);
-      const samples = new Int16Array(usable / 2);
-      for (let i = 0; i < samples.length; i++) {
-        samples[i] = buf.readInt16LE(i * 2);
+      const totalSamples = usable / 2;
+      const samples = new Int16Array(totalSamples);
+      let sampleIdx = 0;
+      let carry: number | null = null;
+      for (let ci = 0; ci < chunks.length; ci++) {
+        const chunk = chunks[ci];
+        let pos = 0;
+        if (carry !== null && chunk.length > 0) {
+          const lo = carry;
+          const hi = chunk[0];
+          const val = (hi << 8) | lo;
+          samples[sampleIdx++] = val >= 32768 ? val - 65536 : val;
+          carry = null;
+          pos = 1;
+        }
+        while (pos + 1 < chunk.length && sampleIdx < totalSamples) {
+          samples[sampleIdx++] = chunk.readInt16LE(pos);
+          pos += 2;
+        }
+        if (pos < chunk.length && sampleIdx < totalSamples) {
+          carry = chunk[pos];
+        }
       }
+      chunks.length = 0;
       resolve(samples);
     });
   });
@@ -270,6 +289,8 @@ async function runFfmpegFramePipe(
           const ok = proc.stdin.write(raw);
           if (!ok) {
             await new Promise<void>((res) => proc.stdin.once('drain', () => res()));
+          } else if (k % 120 === 0) {
+            await new Promise<void>((res) => setImmediate(() => res()));
           }
           if (k % reportEvery === 0 || k === nframes - 1) onProgress(k + 1);
         }
@@ -404,7 +425,7 @@ async function executeRenderJob(
         analysisCache
       );
 
-      if (ctxState.nframes > 72000) {
+      if (ctxState.nframes > 240000) {
         throw new Error(`تعداد فریم‌ها (${ctxState.nframes}) بسیار زیاد است؛ مدت زمان (seconds) یا fps را کمتر کنید.`);
       }
 
@@ -603,7 +624,7 @@ async function startServer() {
         const originalName = req.file.originalname || 'media';
         const duration = probeAudioDuration(req.file.path);
         const wavPath = path.join(path.dirname(req.file.path), 'preview.wav');
-        const previewSr = duration > 600 ? 16000 : 32000;
+        const previewSr = duration > 2400 ? 12000 : duration > 600 ? 16000 : 32000;
 
         try {
           await runFfmpegSimple([

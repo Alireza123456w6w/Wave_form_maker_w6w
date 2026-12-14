@@ -186,7 +186,7 @@ export function createRenderContext(
   const lay = cfg.layout;
   const cache = analysisCache || new Map<string, any>();
 
-  const getCachedSpec = (n: number): number[][] => {
+  const getCachedSpec = (n: number): ArrayLike<number>[] => {
     if (precomputed?.levels && precomputed.levels[0]?.length === n && precomputed.levels.length === nframes) {
       return precomputed.levels;
     }
@@ -334,17 +334,23 @@ export function createRenderContext(
     const levels = getCachedSpec(nb);
     const cx = w / 2.0;
     const cy = h / 2.0;
-    const R = (Math.min(w, h) / 2.0) * lay.height;
-    const r0 = R * vis.inner;
-    const lmax = Math.min(R * vis.length, R - r0);
-    const bw = Math.max(SS * 1.5, ((2 * Math.PI * r0) / n) * vis.width);
-    const minl = Math.max(vis.min_height * lmax, bw * 0.5);
+    const maxSafeR = Math.max(8 * SS, Math.min(cx, cy) - SS * 1.5);
+    const R = Math.min(maxSafeR, (Math.min(w, h) / 2.0) * clamp(lay.height, 0.2, 1.0));
+    const innerFrac = clamp(vis.inner, 0.04, 0.9);
+    const r0 = R * innerFrac;
+    const spacingAtR0 = (2 * Math.PI * Math.max(r0, SS * 4)) / n;
+    const rawBw = spacingAtR0 * clamp(vis.width, 0.05, 1.0);
+    const bw = Math.max(SS * 1.0, Math.min(rawBw, Math.max(SS * 2, spacingAtR0 * 0.95), R * 0.22));
+    const capPad = vis.rounded ? bw * 0.5 : 0;
+    const availOuter = Math.max(SS * 3, R - r0 - capPad);
+    const lmax = Math.max(SS * 3, Math.min(R * clamp(vis.length, 0.08, 1.0), availOuter));
+    const minl = Math.min(lmax, Math.max(vis.min_height * lmax, Math.min(lmax * 0.45, bw * 0.5)));
     const mode: ColorMode = vis.color_mode;
 
     drawEngine = (ctx, k) => {
       if (vis.ring) {
         ctx.strokeStyle = rgbCss(th.dim);
-        ctx.lineWidth = SS;
+        ctx.lineWidth = Math.max(1, SS);
         ctx.beginPath();
         ctx.arc(cx, cy, r0, 0, Math.PI * 2);
         ctx.stroke();
@@ -353,7 +359,8 @@ export function createRenderContext(
       const rot = ((vis.spin * k) / fps) * (Math.PI / 180);
       for (let i = 0; i < n; i++) {
         const j = !vis.mirror || i < nb ? i : n - 1 - i;
-        const L = Math.max(minl, lv[j] * lmax);
+        const val = clamp(lv[j] ?? 0, 0, 1);
+        const L = Math.max(minl, val * lmax);
         const ang = -Math.PI / 2.0 + (2 * Math.PI * i) / n + rot;
         const ca = Math.cos(ang);
         const sa = Math.sin(ang);
@@ -364,7 +371,7 @@ export function createRenderContext(
         const nx = (-sa * bw) / 2.0;
         const ny = (ca * bw) / 2.0;
         let col = th.main;
-        if (mode === 'gradient') col = mix(th.main, th.accent, lv[j]);
+        if (mode === 'gradient') col = mix(th.main, th.accent, val);
         else if (mode === 'rainbow') col = hueColor(i / n);
         else if (mode === 'freq') col = mix(th.main, th.accent, j / Math.max(1, nb - 1));
         ctx.fillStyle = rgbCss(col);
@@ -663,21 +670,47 @@ export function createRenderContext(
       ctx.fillStyle = rgbCss(th.text);
       const padx = Math.floor(w * Math.max(0.02, lay.margin));
       const pady = Math.floor(h * 0.035);
-      const pos = tx.position;
-      if (pos.endsWith('left')) ctx.textAlign = 'left';
-      else if (pos.endsWith('right')) ctx.textAlign = 'right';
-      else ctx.textAlign = 'center';
+      const topSafe = pady + (pb.enabled && pb.position === 'top' ? barH : 0);
+      const botSafe = h - pady - (pb.enabled && pb.position === 'bottom' ? barH : 0);
+      const pos = tx.position || 'top-left';
+      const offX = w * clamp(tx.offset_x ?? 0, -0.5, 0.5);
+      const offY = h * clamp(tx.offset_y ?? 0, -0.5, 0.5);
 
-      const px = pos.endsWith('left') ? padx : pos.endsWith('right') ? w - padx : w / 2;
+      const autoAlign: CanvasTextAlign =
+        pos === 'left' || pos.endsWith('-left')
+          ? 'left'
+          : pos === 'right' || pos.endsWith('-right')
+          ? 'right'
+          : 'center';
+      ctx.textAlign = tx.align && tx.align !== 'auto' ? tx.align : autoAlign;
+
+      let px = w / 2;
       let py = h / 2;
-      if (pos.startsWith('top')) {
-        ctx.textBaseline = 'top';
-        py = pady + (pb.enabled && pb.position === 'top' ? barH : 0);
-      } else if (pos.startsWith('bottom')) {
-        ctx.textBaseline = 'bottom';
-        py = h - pady - (pb.enabled && pb.position === 'bottom' ? barH : 0);
-      } else {
+
+      if (pos === 'custom') {
         ctx.textBaseline = 'middle';
+        px = w * clamp(tx.x ?? 0.5, 0, 1) + offX;
+        py = h * clamp(tx.y ?? 0.14, 0, 1) + offY;
+        const padEdgeY = fontPx * 0.55;
+        py = clamp(py, padEdgeY + (pb.enabled && pb.position === 'top' ? barH : 0), h - padEdgeY - (pb.enabled && pb.position === 'bottom' ? barH : 0));
+        px = clamp(px, SS * 4, w - SS * 4);
+      } else {
+        if (pos === 'left' || pos.endsWith('-left')) px = padx;
+        else if (pos === 'right' || pos.endsWith('-right')) px = w - padx;
+        else px = w / 2;
+
+        if (pos === 'top' || pos.startsWith('top-')) {
+          ctx.textBaseline = 'top';
+          py = topSafe;
+        } else if (pos === 'bottom' || pos.startsWith('bottom-')) {
+          ctx.textBaseline = 'bottom';
+          py = botSafe;
+        } else {
+          ctx.textBaseline = 'middle';
+          py = h / 2;
+        }
+        px = clamp(px + offX, SS * 2, w - SS * 2);
+        py = clamp(py + offY, SS * 2, h - SS * 2);
       }
       ctx.fillText(label, px, py);
     }

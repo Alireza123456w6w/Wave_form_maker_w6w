@@ -9,7 +9,7 @@ import {
 } from '../shared/waveformConfig.ts';
 import { Lang } from '../shared/i18n.ts';
 import { createRenderContext } from '../shared/waveformRenderer.ts';
-import { buildQuicktimeMov } from './quicktimeMov.ts';
+import { buildQuicktimeMovBlob } from './quicktimeMov.ts';
 
 export interface BrowserRenderedFile {
   name: string;
@@ -105,7 +105,8 @@ export async function renderInBrowserStatic(
   }
 
   const renderedFiles: BrowserRenderedFile[] = [];
-  const rawBuffers: Array<{ name: string; bytes: Uint8Array }> = [];
+  const rawBlobs: Array<{ name: string; blob: Blob }> = [];
+  const needZip = tasks.length > 1;
 
   for (let tIdx = 0; tIdx < tasks.length; tIdx++) {
     const task = tasks[tIdx];
@@ -129,12 +130,12 @@ export async function renderInBrowserStatic(
       analysisCache
     );
 
-    const frameCap = task.format === 'mov' ? 4500 : 10000;
+    const frameCap = task.format === 'mov' ? 36000 : 60000;
     if (rctx.nframes > frameCap) {
       throw new Error(
         lang === 'fa'
-          ? `تعداد فریم‌ها (${rctx.nframes}) برای پردازش مستقیم مرورگر زیاد است؛ بخش برش (seconds) را کوتاه‌تر (مثلاً ۳۰ تا ۶۰ ثانیه) تنظیم کنید.`
-          : `Frame count (${rctx.nframes}) is too large for in-browser rendering; set clip length (seconds) to 30–60s.`
+          ? `تعداد فریم‌ها (${rctx.nframes}) از سقف مجاز مرورگر (${frameCap} فریم) بیشتر است؛ مدت برش (seconds) یا fps را کمی کاهش دهید یا از سرور Node.js/FFmpeg استفاده کنید.`
+          : `Frame count (${rctx.nframes}) exceeds browser limit (${frameCap}); reduce clip length or fps, or use the Node.js/FFmpeg server.`
       );
     }
 
@@ -237,15 +238,17 @@ export async function renderInBrowserStatic(
       }
 
       gif.finish();
-      const exactBytes = gif.bytes().slice();
-      const blob = new Blob([exactBytes], { type: 'image/gif' });
+      const gifView = gif.bytes();
+      const exactCopy = new Uint8Array(gifView.byteLength);
+      exactCopy.set(gifView);
+      const blob = new Blob([exactCopy], { type: 'image/gif' });
       const url = URL.createObjectURL(blob);
 
-      rawBuffers.push({ name: task.targetName, bytes: exactBytes });
+      if (needZip) rawBlobs.push({ name: task.targetName, blob });
       renderedFiles.push({
         name: task.targetName,
         url,
-        sizeBytes: exactBytes.byteLength,
+        sizeBytes: blob.size,
         format: 'gif',
         style: task.style,
         theme: task.themeName,
@@ -254,7 +257,7 @@ export async function renderInBrowserStatic(
         duration: rctx.dur,
       });
     } else {
-      // Pure TypeScript QuickTime (.mov) PNG-in-MOV + 16-bit PCM ('sowt') audio muxer
+      // Zero-copy Blob QuickTime (.mov) PNG-in-MOV + 16-bit PCM ('sowt') muxer
       const pngFrames: Uint8Array[] = [];
       for (let k = 0; k < rctx.nframes; k++) {
         rctx.drawFrame(hiCtx, k);
@@ -265,7 +268,7 @@ export async function renderInBrowserStatic(
         const pngBytes = await canvasToPngBytes(outCanvas);
         pngFrames.push(pngBytes);
 
-        if (k % 2 === 0 || k === rctx.nframes - 1) {
+        if (k % 3 === 0 || k === rctx.nframes - 1) {
           const share = 1 / tasks.length;
           const pct = Math.min(95, Math.round((tIdx * share + ((k + 1) / rctx.nframes) * share) * 92));
           onProgress(pct, `${task.targetName} (${tIdx + 1}/${tasks.length})`);
@@ -276,7 +279,7 @@ export async function renderInBrowserStatic(
       const withAudio =
         config.mov.audio === true || (config.mov.audio === 'solid' && !task.transparent);
       const repeatCount = Math.max(1, Math.min(50, Math.round(config.mov.repeat || 1)));
-      const movRaw = buildQuicktimeMov({
+      const { blob: movBlob, sizeBytes } = buildQuicktimeMovBlob({
         width: W,
         height: H,
         fps: rctx.fps,
@@ -286,20 +289,23 @@ export async function renderInBrowserStatic(
         audioSampleRate: sampleRate,
         repeat: repeatCount,
       });
-      const movBytes = movRaw.slice();
-      const movBlob = new Blob([movBytes], { type: 'video/quicktime' });
       const movUrl = URL.createObjectURL(movBlob);
 
       // Middle frame preview image for browsers that don't natively preview QuickTime PNG codec in <video>
       const midPng = pngFrames[Math.min(pngFrames.length - 1, Math.floor(pngFrames.length / 2))];
-      const previewUrl = URL.createObjectURL(new Blob([midPng.slice()], { type: 'image/png' }));
+      const previewUrl = URL.createObjectURL(
+        new Blob([new Uint8Array(midPng.buffer as ArrayBuffer, midPng.byteOffset, midPng.byteLength)], {
+          type: 'image/png',
+        })
+      );
+      pngFrames.length = 0;
 
-      rawBuffers.push({ name: task.targetName, bytes: movBytes });
+      if (needZip) rawBlobs.push({ name: task.targetName, blob: movBlob });
       renderedFiles.push({
         name: task.targetName,
         url: movUrl,
         previewUrl,
-        sizeBytes: movBytes.byteLength,
+        sizeBytes,
         format: 'mov',
         style: task.style,
         theme: task.themeName,
@@ -312,11 +318,11 @@ export async function renderInBrowserStatic(
 
   let zipName: string | undefined;
   let zipUrl: string | undefined;
-  if (rawBuffers.length > 1) {
+  if (rawBlobs.length > 1) {
     onProgress(97, 'ZIP...');
     const zip = new JSZip();
-    for (const item of rawBuffers) {
-      zip.file(item.name, item.bytes);
+    for (const item of rawBlobs) {
+      zip.file(item.name, item.blob);
     }
     const zipBlob = await zip.generateAsync({ type: 'blob' });
     zipName = `${stem}_waveforms.zip`;

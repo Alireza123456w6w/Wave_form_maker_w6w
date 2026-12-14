@@ -10,8 +10,8 @@ import {
 } from './waveformConfig.ts';
 
 export interface PrecomputedDsp {
-  levels?: number[][];
-  caps?: number[][] | null;
+  levels?: ArrayLike<number>[];
+  caps?: ArrayLike<number>[] | null;
   loud?: number[];
   peaks?: number[];
   ref?: number;
@@ -182,49 +182,55 @@ function makeBandPlan(
   return { plan, isLog };
 }
 
-function smoothLevels(rows: number[][], fps: number, attackMs: number, releaseMs: number): number[][] {
+function smoothLevels(rows: Float32Array[], fps: number, attackMs: number, releaseMs: number): Float32Array[] {
   const dt = 1.0 / fps;
   const ca = 1 - Math.exp(-dt / (Math.max(1, attackMs) / 1000.0));
   const cr = 1 - Math.exp(-dt / (Math.max(1, releaseMs) / 1000.0));
   const cols = rows[0]?.length || 0;
   const prev = new Float64Array(cols);
-  const out: number[][] = new Array(rows.length);
   for (let k = 0; k < rows.length; k++) {
     const row = rows[k];
-    const cur = new Array<number>(cols);
     for (let i = 0; i < cols; i++) {
       const t = row[i];
       const p = prev[i];
       const next = p + (t - p) * (t > p ? ca : cr);
       prev[i] = next;
-      cur[i] = next;
+      row[i] = next;
     }
-    out[k] = cur;
   }
-  return out;
+  return rows;
 }
 
-function frameRefs(rows: number[][], fps: number, dynamics: number, gref: number): number[] {
+function frameRefs(rows: ArrayLike<number>[], fps: number, dynamics: number, gref: number): Float64Array {
   const nf = rows.length;
+  const out = new Float64Array(nf);
   if (dynamics <= 0 || nf < 4) {
-    return new Array<number>(nf).fill(gref);
+    out.fill(gref);
+    return out;
   }
   const bs = Math.max(1, Math.round(fps));
   const nblk = Math.ceil(nf / bs);
-  const bref = new Array<number>(nblk);
+  const bref = new Float64Array(nblk);
+  const cols = rows[0]?.length || 1;
+  const scratch = new Float64Array(bs * cols);
+
   for (let b = 0; b < nblk; b++) {
-    const end = Math.min(nf, (b + 1) * bs);
-    const cols = rows[0]?.length || 1;
-    const vals = new Float64Array((end - b * bs) * cols);
+    const start = b * bs;
+    const end = Math.min(nf, start + bs);
     let idx = 0;
-    for (let r = b * bs; r < end; r++) {
+    for (let r = start; r < end; r++) {
       const row = rows[r];
-      for (let j = 0; j < cols; j++) vals[idx++] = row[j];
+      for (let j = 0; j < cols; j++) scratch[idx++] = row[j];
     }
-    vals.sort();
-    bref[b] = vals.length ? vals[Math.min(vals.length - 1, Math.floor(vals.length * 0.99))] : gref;
+    if (idx > 0) {
+      const sub = scratch.subarray(0, idx);
+      sub.sort();
+      bref[b] = sub[Math.min(idx - 1, Math.floor(idx * 0.99))];
+    } else {
+      bref[b] = gref;
+    }
   }
-  const wide = new Array<number>(nblk);
+  const wide = new Float64Array(nblk);
   for (let i = 0; i < nblk; i++) {
     let mx = 0;
     for (let j = Math.max(0, i - 2); j < Math.min(nblk, i + 3); j++) {
@@ -232,7 +238,7 @@ function frameRefs(rows: number[][], fps: number, dynamics: number, gref: number
     }
     wide[i] = mx;
   }
-  const sm = new Array<number>(nblk);
+  const sm = new Float64Array(nblk);
   for (let i = 0; i < nblk; i++) {
     let sum = 0;
     let cnt = 0;
@@ -242,7 +248,6 @@ function frameRefs(rows: number[][], fps: number, dynamics: number, gref: number
     }
     sm[i] = sum / cnt;
   }
-  const out = new Array<number>(nf);
   for (let k = 0; k < nf; k++) {
     const pos = clamp((k - bs / 2.0) / bs, 0.0, nblk - 1.0);
     const i0 = Math.floor(pos);
@@ -263,7 +268,7 @@ export function spectrumLevels(
   n: number,
   tierOverride?: TierSpec,
   onProgress?: (pct: number) => void
-): number[][] {
+): Float32Array[] {
   const tier = tierOverride || getTierSpec(an.precision);
   const winN = an.fft_size || tier.winN;
   const osf = tier.osf;
@@ -276,7 +281,7 @@ export function spectrumLevels(
     wins.push({ res: 1, nw: bassN, nfft: bassN * osf });
   }
 
-  const raw: number[][] = Array.from({ length: nframes }, () => new Array<number>(n).fill(0));
+  const raw: Float32Array[] = Array.from({ length: nframes }, () => new Float32Array(n));
   const L = samples.length;
 
   const activeWins = wins.filter(({ res }) => {
@@ -380,75 +385,91 @@ export function spectrumLevels(
   }
 
   onProgress?.(86);
-  let processed = raw;
 
   if (an.balance > 0) {
-    const refs = new Array<number>(n);
+    const refs = new Float64Array(n);
     const colBuf = new Float64Array(nframes);
+    let logSum = 0;
     for (let i = 0; i < n; i++) {
-      for (let r = 0; r < nframes; r++) colBuf[r] = processed[r][i];
+      for (let r = 0; r < nframes; r++) colBuf[r] = raw[r][i];
       colBuf.sort();
-      refs[i] = Math.max(colBuf[Math.floor(colBuf.length * 0.9)], 1e-6);
+      const rv = Math.max(colBuf[Math.floor(colBuf.length * 0.9)], 1e-6);
+      refs[i] = rv;
+      logSum += Math.log(rv);
     }
-    const gm = Math.exp(refs.reduce((acc, r) => acc + Math.log(r), 0) / n);
-    const fac = refs.map((r) => clamp(Math.pow(gm / r, an.balance), 0.2, 5.0));
-    processed = processed.map((row) => row.map((v, i) => v * fac[i]));
+    const gm = Math.exp(logSum / n);
+    const fac = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      fac[i] = clamp(Math.pow(gm / refs[i], an.balance), 0.2, 5.0);
+    }
+    for (let r = 0; r < nframes; r++) {
+      const row = raw[r];
+      for (let i = 0; i < n; i++) row[i] *= fac[i];
+    }
   }
 
   const sm = an.smooth_bands;
   if (sm > 0 && n >= 3) {
     const sm4 = sm * 0.25;
-    processed = processed.map((row) => {
-      const outRow = new Array<number>(n);
+    const tmpRow = new Float32Array(n);
+    for (let r = 0; r < nframes; r++) {
+      const row = raw[r];
       for (let i = 0; i < n; i++) {
         const prev = i > 0 ? row[i - 1] : row[0];
         const next = i < n - 1 ? row[i + 1] : row[n - 1];
-        outRow[i] = (1 - sm) * row[i] + sm4 * (prev + 2 * row[i] + next);
+        tmpRow[i] = (1 - sm) * row[i] + sm4 * (prev + 2 * row[i] + next);
       }
-      return outRow;
-    });
+      row.set(tmpRow);
+    }
   }
 
   onProgress?.(92);
 
-  const allv = new Float64Array(processed.length * n);
+  // Uniformly sample up to ~200k values to estimate 99th percentile without huge multi-megabyte sort arrays
+  const totalCells = nframes * n;
+  const frameStride = Math.max(1, Math.floor(totalCells / 200000));
+  const sampleCount = Math.ceil(nframes / frameStride) * n;
+  const allv = new Float64Array(sampleCount);
   let aIdx = 0;
-  for (let r = 0; r < processed.length; r++) {
-    for (let c = 0; c < n; c++) allv[aIdx++] = processed[r][c];
+  for (let r = 0; r < nframes; r += frameStride) {
+    const row = raw[r];
+    for (let c = 0; c < n; c++) allv[aIdx++] = row[c];
   }
-  allv.sort();
-  const gref = Math.max(allv.length ? allv[Math.min(allv.length - 1, Math.floor(allv.length * 0.99))] : 0, 0.003);
-  const refs = frameRefs(processed, fps, an.dynamics, gref);
+  const usedV = allv.subarray(0, aIdx);
+  usedV.sort();
+  const gref = Math.max(usedV.length ? usedV[Math.min(usedV.length - 1, Math.floor(usedV.length * 0.99))] : 0, 0.003);
+  const refs = frameRefs(raw, fps, an.dynamics, gref);
   const floor = an.floor_db;
   const gain = an.gain;
 
   onProgress?.(96);
-  let targets = processed.map((row, k) => {
+  for (let k = 0; k < nframes; k++) {
     const r = refs[k];
-    return row.map((v) => {
-      const dbNorm = clamp((20.0 * Math.log10(Math.max(v / r, 1e-9)) - floor) / (0.0 - floor));
-      return clamp(dbNorm * gain);
-    });
-  });
+    const row = raw[k];
+    for (let i = 0; i < n; i++) {
+      const dbNorm = clamp((20.0 * Math.log10(Math.max(row[i] / r, 1e-9)) - floor) / (0.0 - floor));
+      row[i] = clamp(dbNorm * gain);
+    }
+  }
 
   const pu = an.punch;
   if (pu > 0) {
-    const boosted: number[][] = new Array(targets.length);
-    for (let k = 0; k < targets.length; k++) {
-      if (k === 0) {
-        boosted[k] = targets[k];
-      } else {
-        const cur = targets[k];
-        const prev = targets[k - 1];
-        boosted[k] = cur.map((a, i) => Math.min(1.0, a + pu * 1.5 * Math.max(0.0, a - prev[i])));
+    const prevRow = new Float32Array(n);
+    if (nframes > 0) prevRow.set(raw[0]);
+    for (let k = 1; k < nframes; k++) {
+      const cur = raw[k];
+      for (let i = 0; i < n; i++) {
+        const a = cur[i];
+        const p = prevRow[i];
+        prevRow[i] = a;
+        cur[i] = Math.min(1.0, a + pu * 1.5 * Math.max(0.0, a - p));
       }
     }
-    targets = boosted;
   }
 
-  const out = smoothLevels(targets, fps, an.attack_ms, an.release_ms);
+  smoothLevels(raw, fps, an.attack_ms, an.release_ms);
   onProgress?.(100);
-  return out;
+  return raw;
 }
 
 export function rmsLevels(
@@ -485,7 +506,7 @@ export function rmsLevels(
   const sv = [...vals].sort((a, b) => a - b);
   const gref = Math.max(sv.length ? sv[Math.min(sv.length - 1, Math.floor(sv.length * 0.95))] : 0, 150.0);
   const refs = frameRefs(
-    vals.map((v) => [v]),
+    vals.map((v) => Float32Array.of(v)),
     fps,
     an.dynamics,
     gref
@@ -493,19 +514,20 @@ export function rmsLevels(
   const floor = an.floor_db;
   const targets = vals.map((v, k) => {
     const dbNorm = clamp((20.0 * Math.log10(Math.max(v / refs[k], 1e-9)) - floor) / (0.0 - floor));
-    return [clamp(dbNorm * an.gain)];
+    return Float32Array.of(clamp(dbNorm * an.gain));
   });
-  const out = smoothLevels(targets, fps, an.attack_ms, an.release_ms).map((r) => r[0]);
+  const smoothed = smoothLevels(targets, fps, an.attack_ms, an.release_ms);
+  const out = smoothed.map((r) => r[0]);
   onProgress?.(100);
   return out;
 }
 
-export function capRows(levels: number[][], fps: number, holdS: number, fall: number): number[][] {
+export function capRows(levels: ArrayLike<number>[], fps: number, holdS: number, fall: number): Float32Array[] {
   const dt = 1.0 / fps;
   const n = levels[0]?.length || 0;
   const caps = new Float64Array(n);
   const hold = new Float64Array(n);
-  const out: number[][] = new Array(levels.length);
+  const out: Float32Array[] = new Array(levels.length);
   for (let k = 0; k < levels.length; k++) {
     const row = levels[k];
     for (let i = 0; i < n; i++) {
@@ -519,7 +541,7 @@ export function capRows(levels: number[][], fps: number, holdS: number, fall: nu
         caps[i] = Math.max(p, caps[i] - fall * dt);
       }
     }
-    out[k] = Array.from(caps);
+    out[k] = new Float32Array(caps);
   }
   return out;
 }

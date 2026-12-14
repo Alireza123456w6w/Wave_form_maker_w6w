@@ -218,7 +218,7 @@ async function parseWavFileChunked(
   const frameBytes = bytesPerSample * numChannels;
   const totalFrames = Math.floor(dataSize / frameBytes);
   const duration = totalFrames / srcRate;
-  const targetSr = duration > 900 ? 16000 : 32000;
+  const targetSr = duration > 2400 ? 12000 : duration > 900 ? 16000 : 32000;
   const outLen = Math.max(1, Math.floor(duration * targetSr));
   const out = new Int16Array(outLen);
 
@@ -286,7 +286,7 @@ export async function decodeMediaFileInBrowser(
   const chunkedWav = await parseWavFileChunked(file, onProgress).catch(() => null);
   if (chunkedWav) {
     const playbackUrl =
-      chunkedWav.samples.length <= chunkedWav.sampleRate * 900
+      chunkedWav.samples.length <= chunkedWav.sampleRate * 600
         ? int16ToWavBlobUrl(chunkedWav.samples, chunkedWav.sampleRate)
         : URL.createObjectURL(file);
     onProgress?.(100);
@@ -339,8 +339,8 @@ export async function decodeMediaFileInBrowser(
   }
 
   const duration = decoded.duration;
-  // Use 16kHz preview for long tracks (>15 min) to cut RAM usage in half while keeping full spectrum quality
-  const targetSr = duration > 900 ? 16000 : 32000;
+  // Use 12kHz/16kHz preview for long tracks so massive audio stays well within browser memory limits
+  const targetSr = duration > 2400 ? 12000 : duration > 900 ? 16000 : 32000;
   const targetLength = Math.max(1, Math.floor(duration * targetSr));
   const outSamples = new Int16Array(targetLength);
 
@@ -364,7 +364,7 @@ export async function decodeMediaFileInBrowser(
   }
 
   const playbackUrl =
-    outSamples.length <= targetSr * 900
+    outSamples.length <= targetSr * 600
       ? int16ToWavBlobUrl(outSamples, targetSr)
       : URL.createObjectURL(file);
   onProgress?.(100);

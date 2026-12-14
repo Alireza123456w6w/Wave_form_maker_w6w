@@ -57,12 +57,16 @@ export const TEXT_POSITIONS = [
   'top-left',
   'top',
   'top-right',
+  'left',
+  'center',
+  'right',
   'bottom-left',
   'bottom',
   'bottom-right',
-  'center',
+  'custom',
 ] as const;
 export type TextPosition = (typeof TEXT_POSITIONS)[number];
+export type TextAlignMode = 'auto' | 'left' | 'center' | 'right';
 
 export type PrecisionTierName = 'auto' | 'fast' | 'high' | 'ultra';
 
@@ -346,6 +350,11 @@ export interface WaveformConfig {
     position: TextPosition;
     size: number;
     color: string | null;
+    x: number;
+    y: number;
+    align: TextAlignMode;
+    offset_x: number;
+    offset_y: number;
   };
   output: {
     name: string;
@@ -583,6 +592,11 @@ export function createDefaultConfig(): WaveformConfig {
       position: 'top-left',
       size: 0.11,
       color: null,
+      x: 0.5,
+      y: 0.14,
+      align: 'auto',
+      offset_x: 0,
+      offset_y: 0,
     },
     output: { name: '{name}_{style}' },
   };
@@ -623,7 +637,21 @@ export function parseColor(v: string | RGB | null | undefined): RGB | null {
   if (/^[0-9a-fA-F]{6}$/.test(s)) {
     return [parseInt(s.slice(0, 2), 16), parseInt(s.slice(2, 4), 16), parseInt(s.slice(4, 6), 16)];
   }
+  if (/^[0-9a-fA-F]{3}$/.test(s)) {
+    return [
+      parseInt(s[0] + s[0], 16),
+      parseInt(s[1] + s[1], 16),
+      parseInt(s[2] + s[2], 16),
+    ];
+  }
   return null;
+}
+
+export function normalizeHexColor(v: string | RGB | null | undefined, fallback = '#ffffff'): string {
+  const rgb = parseColor(v);
+  if (rgb) return rgbToHex(rgb);
+  const fb = parseColor(fallback);
+  return fb ? rgbToHex(fb) : '#ffffff';
 }
 
 export function hueColor(t: number): RGB {

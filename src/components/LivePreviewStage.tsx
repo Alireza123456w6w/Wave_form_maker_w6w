@@ -36,6 +36,11 @@ type StageBackdrop = 'solid' | 'transparent' | 'white';
 const persistentDspCache = new Map<string, PrecomputedDsp>();
 let cachedMediaKey: string | null = null;
 
+export function clearPersistentDspCache() {
+  persistentDspCache.clear();
+  cachedMediaKey = null;
+}
+
 interface LivePreviewStageProps {
   lang: Lang;
   mediaKey: string;
@@ -597,10 +602,14 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
             ref={canvasRef}
             width={W}
             height={H}
-            className={`max-w-full max-h-[380px] w-auto h-auto rounded shadow-2xl border border-white/5 transition-opacity ${
+            className={`block rounded shadow-2xl border border-white/5 transition-opacity ${
               isBuilding || !renderCtx ? 'opacity-20' : 'opacity-100'
             }`}
-            style={{ aspectRatio: `${W} / ${H}` }}
+            style={{
+              aspectRatio: `${W} / ${H}`,
+              width: `min(100%, ${Math.round((380 * W) / Math.max(1, H))}px)`,
+              height: 'auto',
+            }}
           />
 
           {(isBuilding || !renderCtx) && !dspError && (
@@ -686,17 +695,21 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
                   type="button"
                   title={lang === 'fa' ? STYLE_FA[st] : STYLE_EN[st]}
                   onClick={() =>
-                    onChangeConfig((prev) => ({
-                      ...prev,
-                      style: st,
-                      styles: [st],
-                      size:
-                        st === 'radial' && prev.size === '720x180'
-                          ? '500x500'
-                          : st !== 'radial' && prev.size === '500x500'
-                          ? '720x180'
-                          : prev.size,
-                    }))
+                    onChangeConfig((prev) => {
+                      const [pw, ph] = parseSize(prev.size);
+                      const isWideOrTall = pw > ph * 1.25 || ph > pw * 1.25;
+                      return {
+                        ...prev,
+                        style: st,
+                        styles: [st],
+                        size:
+                          st === 'radial' && isWideOrTall
+                            ? '500x500'
+                            : st !== 'radial' && prev.size === '500x500'
+                            ? '720x180'
+                            : prev.size,
+                      };
+                    })
                   }
                   className={`flex flex-col items-center rounded-lg overflow-hidden transition-all cursor-pointer border ${
                     active
@@ -807,6 +820,7 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
                   apply: (p: WaveformConfig) => ({
                     ...p,
                     fence: { ...p.fence, mirror: !effVis.mirror },
+                    radial: { ...p.radial, mirror: !effVis.mirror },
                     area: { ...p.area, mirror: !effVis.mirror },
                     bars: { ...p.bars, mirror: !p.bars.mirror },
                     scroll: { ...p.scroll, mirror: !p.scroll.mirror },
