@@ -184,6 +184,30 @@ export function createRenderContext(
   const w = W * SS;
   const h = H * SS;
   const lay = cfg.layout;
+  const pb = cfg.progress_bar;
+  const tx = cfg.text;
+  const barH = pb.enabled ? Math.max(SS, Math.floor(h * pb.height)) : 0;
+  const txPos = tx.position || 'top-left';
+  const txIsTop = tx.enabled && (txPos === 'top' || txPos.startsWith('top-'));
+  const txIsBottom = tx.enabled && (txPos === 'bottom' || txPos.startsWith('bottom-'));
+  const fontPx = tx.enabled ? Math.max(10, Math.floor(h * tx.size)) : 0;
+  const textPadY = Math.max(SS * 2, Math.floor(h * 0.025));
+  const textWaveGap = Math.max(SS * 4, Math.floor(h * 0.04));
+  const textBandH = tx.enabled ? Math.ceil(fontPx * 1.15) + textPadY + textWaveGap : 0;
+  const pbTop = pb.enabled && pb.position === 'top' ? barH + SS * 2 : 0;
+  const pbBot = pb.enabled && pb.position === 'bottom' ? barH + SS * 2 : 0;
+
+  let reserveTop = pbTop + (txIsTop ? textBandH : 0);
+  let reserveBot = pbBot + (txIsBottom ? textBandH : 0);
+  const maxReserve = h * 0.72;
+  if (reserveTop + reserveBot > maxReserve) {
+    const scale = maxReserve / (reserveTop + reserveBot);
+    reserveTop *= scale;
+    reserveBot *= scale;
+  }
+  const availH = Math.max(h * 0.28, h - reserveTop - reserveBot);
+  const safeCy = reserveTop + availH / 2.0;
+
   const cache = analysisCache || new Map<string, any>();
 
   const getCachedSpec = (n: number): ArrayLike<number>[] => {
@@ -222,11 +246,11 @@ export function createRenderContext(
     const xs = Array.from({ length: n }, (_, i) => (xStart + i * pitchPx + Math.floor((pitchPx - barPx) / 2)) * SS);
     const bw = barPx * SS;
     const mirror = Boolean(vis.mirror);
-    const full = Math.round((h * lay.height) / (2 * SS)) * 2 * SS;
-    const cy = Math.floor(h / (2 * SS)) * SS;
+    const full = Math.round((availH * lay.height) / (2 * SS)) * 2 * SS;
+    const cy = Math.floor(safeCy / SS) * SS;
     const ext = mirror ? full / 2 : full;
     const base = mirror ? cy : cy + full / 2;
-    const stub = Math.max(vis.min_height * h, 2 * SS);
+    const stub = Math.max(vis.min_height * availH, 2 * SS);
     const capH = Math.max(2 * SS, Math.floor(vis.cap_height * h));
     const rounded = Boolean(vis.rounded || vis.dots);
     const segPitch = S ? ext / S : 0;
@@ -333,9 +357,12 @@ export function createRenderContext(
     const nb = vis.mirror ? Math.ceil(n / 2) : n;
     const levels = getCachedSpec(nb);
     const cx = w / 2.0;
-    const cy = h / 2.0;
-    const maxSafeR = Math.max(8 * SS, Math.min(cx, cy) - SS * 1.5);
-    const R = Math.min(maxSafeR, (Math.min(w, h) / 2.0) * clamp(lay.height, 0.2, 1.0));
+    const cy = safeCy;
+    const maxSafeR = Math.max(
+      8 * SS,
+      Math.min(cx - SS * 1.5, cy - reserveTop - SS * 1.5, h - reserveBot - cy - SS * 1.5)
+    );
+    const R = Math.min(maxSafeR, (Math.min(w, availH) / 2.0) * clamp(lay.height, 0.2, 1.0));
     const innerFrac = clamp(vis.inner, 0.04, 0.9);
     const r0 = R * innerFrac;
     const spacingAtR0 = (2 * Math.PI * Math.max(r0, SS * 4)) / n;
@@ -392,8 +419,10 @@ export function createRenderContext(
   } else if (eng === 'siri') {
     const loud = getCachedRms();
     const margin = Math.floor(w * lay.margin);
-    const cy = h / 2.0;
-    const amp = ((h * lay.height) / 2.0) * vis.amplitude;
+    const cy = safeCy;
+    const baseW = (vis.thickness || Math.max(2.5, H / 45.0)) * SS;
+    const maxHalfSpan = Math.max(SS * 4, (availH * lay.height) / 2.0 - baseW * 0.65);
+    const amp = maxHalfSpan * vis.amplitude;
     const L = Math.max(1, Math.round(vis.layers));
     const span = Math.max(1, w - 2 * margin);
     const xs: number[] = [];
@@ -402,7 +431,6 @@ export function createRenderContext(
       xs.push(x);
       env.push(Math.pow(Math.sin((Math.PI * (x - margin)) / span), vis.sharpness));
     }
-    const baseW = (vis.thickness || Math.max(2.5, H / 45.0)) * SS;
     const cols = Array.from({ length: L }, (_, l) =>
       vis.color_mode === 'solid' ? th.main : mix(th.main, th.accent, l / Math.max(1, L - 1))
     );
@@ -438,8 +466,8 @@ export function createRenderContext(
     const margin = Math.floor(w * lay.margin);
     const x0 = margin;
     const x1 = w - margin;
-    const full = h * lay.height;
-    const cy = h / 2.0;
+    const full = availH * lay.height;
+    const cy = safeCy;
     const mirror = Boolean(vis.mirror);
     const ext = mirror ? full / 2.0 : full;
     const base = mirror ? cy : cy + full / 2.0;
@@ -516,9 +544,9 @@ export function createRenderContext(
     const peaks = precomputed?.peaks && precomputed.peaks.length === n ? precomputed.peaks : binPeaks(samples, n);
     const ref = precomputed?.ref ?? referenceLevel(peaks);
     const lv = peaks.map((p) => Math.min(1.0, Math.pow(Math.min(1.0, p / ref), sc.gamma) * sc.gain));
-    const full = h * lay.height;
-    const cy = h / 2.0;
-    const minh = Math.max(sc.min_height * h, sc.rounded ? bw : 2 * SS);
+    const full = availH * lay.height;
+    const cy = safeCy;
+    const minh = Math.max(sc.min_height * availH, sc.rounded ? bw : 2 * SS);
     const rects = lv.map((v, i) => {
       const x0 = margin + i * pitch + (pitch - bw) / 2.0;
       const [y0, y1] = barGeom(sc.mirror, v, full, cy, minh);
@@ -528,8 +556,8 @@ export function createRenderContext(
     const dimCol = rgbCss(th.dim);
     const flat = !sc.mirror;
     const phW = sc.playhead_width * SS;
-    const phY0 = Math.max(0, cy - full / 2 - h * 0.03);
-    const phY1 = Math.min(h, cy + full / 2 + h * 0.03);
+    const phY0 = Math.max(reserveTop, cy - full / 2 - availH * 0.03);
+    const phY1 = Math.min(h - reserveBot, cy + full / 2 + availH * 0.03);
 
     drawEngine = (ctx, k) => {
       const prog = (k + 0.5) / nframes;
@@ -558,16 +586,16 @@ export function createRenderContext(
     const pitch = w / sc.bars_visible;
     const bw = Math.max(SS, pitch * sc.width);
     const now = w * sc.now_position;
-    const full = h * lay.height;
-    const cy = h / 2.0;
-    const minh = Math.max(sc.min_height * h, sc.rounded ? bw : 2 * SS);
+    const full = availH * lay.height;
+    const cy = safeCy;
+    const minh = Math.max(sc.min_height * availH, sc.rounded ? bw : 2 * SS);
     const ys = lv.map((v) => barGeom(sc.mirror, v, full, cy, minh));
     const played = lv.map((v) => rgbCss(sc.gradient ? mix(th.main, th.accent, v) : th.main));
     const dimCol = rgbCss(th.dim);
     const flat = !sc.mirror;
     const phW = sc.playhead_width * SS;
-    const phY0 = Math.max(0, cy - full / 2 - h * 0.03);
-    const phY1 = Math.min(h, cy + full / 2 + h * 0.03);
+    const phY0 = Math.max(reserveTop, cy - full / 2 - availH * 0.03);
+    const phY1 = Math.min(h - reserveBot, cy + full / 2 + availH * 0.03);
 
     drawEngine = (ctx, k) => {
       const pos = (k / fps) * bps;
@@ -592,11 +620,12 @@ export function createRenderContext(
       precomputed?.ref ??
       referenceLevel(binPeaks(samples, Math.max(1, Math.floor((dur * 1000.0) / sc.window_ms))));
     const margin = Math.floor(w * lay.margin);
-    const cy = h / 2.0;
-    const amp = (h * lay.height) / 2.0;
+    const cy = safeCy;
     const xs = Array.from({ length: Lw }, (_, j) => margin + (j * (w - 2 * margin)) / (Lw - 1));
     const core = (sc.line_width || Math.max(2.5, H / 60.0)) * SS;
     const glow = core * sc.glow_size;
+    const padStroke = sc.glow ? glow / 2 : core / 2;
+    const amp = Math.max(SS * 4, (availH * lay.height) / 2.0 - padStroke * 0.5);
     const gain = sc.gain;
 
     drawEngine = (ctx, k) => {
@@ -669,9 +698,8 @@ export function createRenderContext(
       ctx.font = `600 ${fontPx}px "Vazirmatn", "Noto Naskh Arabic", "Noto Sans", "Plus Jakarta Sans", sans-serif`;
       ctx.fillStyle = rgbCss(th.text);
       const padx = Math.floor(w * Math.max(0.02, lay.margin));
-      const pady = Math.floor(h * 0.035);
-      const topSafe = pady + (pb.enabled && pb.position === 'top' ? barH : 0);
-      const botSafe = h - pady - (pb.enabled && pb.position === 'bottom' ? barH : 0);
+      const topSafe = textPadY + pbTop;
+      const botSafe = h - textPadY - pbBot;
       const pos = tx.position || 'top-left';
       const offX = w * clamp(tx.offset_x ?? 0, -0.5, 0.5);
       const offY = h * clamp(tx.offset_y ?? 0, -0.5, 0.5);

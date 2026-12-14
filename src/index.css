@@ -21,6 +21,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+input[type="range"],
+input[type="color"] {
+  direction: ltr;
+}
+
 .checkerboard-bg {
   background-color: #1a202c;
   background-image:

@@ -660,6 +660,8 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
             </span>
             <input
               type="range"
+              dir="ltr"
+              style={{ direction: 'ltr' }}
               min={0}
               max={Math.max(1, nframesDisplay - 1)}
               value={Math.min(currentFrame, Math.max(1, nframesDisplay - 1))}

@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Check, Copy, Download, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Check, Copy, Download, Pipette, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import {
   COLOR_MODES,
   ENGINE,
@@ -19,6 +19,241 @@ import {
   styleParams,
 } from '../shared/waveformConfig.ts';
 import { Lang, THEME_EN, UI_TEXT } from '../shared/i18n.ts';
+
+function hexToHsv(hex: string): [number, number, number] {
+  const clean = normalizeHexColor(hex, '#000000').slice(1);
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const d = max - min;
+  let h = 0;
+  if (d > 1e-6) {
+    if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
+    else if (max === g) h = ((b - r) / d + 2) / 6;
+    else h = ((r - g) / d + 4) / 6;
+  }
+  const s = max <= 1e-6 ? 0 : d / max;
+  return [Math.round(h * 360), s, max];
+}
+
+function hsvToHex(hDeg: number, s: number, v: number): string {
+  const h = (((hDeg % 360) + 360) % 360) / 60;
+  const c = clamp(v, 0, 1) * clamp(s, 0, 1);
+  const x = c * (1 - Math.abs((h % 2) - 1));
+  const m = clamp(v, 0, 1) - c;
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  if (h < 1) [r, g, b] = [c, x, 0];
+  else if (h < 2) [r, g, b] = [x, c, 0];
+  else if (h < 3) [r, g, b] = [0, c, x];
+  else if (h < 4) [r, g, b] = [0, x, c];
+  else if (h < 5) [r, g, b] = [x, 0, c];
+  else [r, g, b] = [c, 0, x];
+  const toHex = (n: number) =>
+    Math.round(clamp(n + m, 0, 1) * 255)
+      .toString(16)
+      .padStart(2, '0');
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+const QUICK_COLOR_SWATCHES = [
+  '#ffffff',
+  '#0b0e14',
+  '#38bdf8',
+  '#22c55e',
+  '#facc15',
+  '#fb923c',
+  '#ef4444',
+  '#ec4899',
+  '#a855f7',
+  '#14b8a6',
+];
+
+const LtrColorPickerDrawer: React.FC<{
+  hex: string;
+  onChange: (nextHex: string) => void;
+  onClose: () => void;
+}> = ({ hex, onChange, onClose }) => {
+  const normalized = normalizeHexColor(hex, '#000000');
+  const [hsv, setHsv] = useState<[number, number, number]>(() => hexToHsv(normalized));
+
+  useEffect(() => {
+    const currentFromHsv = hsvToHex(hsv[0], hsv[1], hsv[2]).toLowerCase();
+    if (currentFromHsv !== normalized.toLowerCase()) {
+      setHsv(hexToHsv(normalized));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [normalized]);
+
+  const [hue, sat, val] = hsv;
+  const pureHueHex = hsvToHex(hue, 1, 1);
+  const fullBrightSatHex = hsvToHex(hue, sat, 1);
+
+  const commitHsv = (nextH: number, nextS: number, nextV: number) => {
+    const clamped: [number, number, number] = [clamp(nextH, 0, 360), clamp(nextS, 0, 1), clamp(nextV, 0, 1)];
+    setHsv(clamped);
+    onChange(hsvToHex(clamped[0], clamped[1], clamped[2]));
+  };
+
+  const handleSvPointer = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const s = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+    const v = clamp(1 - (e.clientY - rect.top) / Math.max(1, rect.height), 0, 1);
+    commitHsv(hue, s, v);
+  };
+
+  const handleHuePointer = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const h = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1) * 360;
+    commitHsv(h, sat, val);
+  };
+
+  const handleValPointer = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const v = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+    commitHsv(hue, sat, v);
+  };
+
+  return (
+    <div
+      dir="ltr"
+      style={{ direction: 'ltr' }}
+      className="mt-1.5 flex flex-col gap-2.5 rounded-lg border border-slate-700 bg-[#0b0e14] p-2.5 shadow-lg text-left"
+    >
+      {/* 2D Saturation (Left->Right) x Brightness (Bottom->Top) */}
+      <div
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          handleSvPointer(e);
+        }}
+        onPointerMove={(e) => {
+          if (e.buttons !== 1 && e.pointerType === 'mouse') return;
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            handleSvPointer(e);
+          }
+        }}
+        className="relative h-28 w-full rounded-md border border-slate-700/80 cursor-crosshair overflow-hidden select-none touch-none"
+        style={{
+          backgroundColor: pureHueHex,
+          backgroundImage: 'linear-gradient(to top, #000000, transparent), linear-gradient(to right, #ffffff, transparent)',
+        }}
+      >
+        <span
+          className="pointer-events-none absolute h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_1px_rgba(0,0,0,0.8)]"
+          style={{
+            left: `${sat * 100}%`,
+            top: `${(1 - val) * 100}%`,
+            backgroundColor: normalized,
+          }}
+        />
+      </div>
+
+      {/* Hue Bar (Left 0deg -> Right 360deg) */}
+      <div className="flex items-center gap-2">
+        <span className="text-[10px] font-mono text-slate-400 w-6 shrink-0">H</span>
+        <div
+          onPointerDown={(e) => {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            handleHuePointer(e);
+          }}
+          onPointerMove={(e) => {
+            if (e.buttons !== 1 && e.pointerType === 'mouse') return;
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+              handleHuePointer(e);
+            }
+          }}
+          className="relative h-3.5 flex-1 rounded-full border border-slate-700 cursor-pointer select-none touch-none"
+          style={{
+            background:
+              'linear-gradient(to right, #ff0000 0%, #ffff00 17%, #00ff00 33%, #00ffff 50%, #0000ff 67%, #ff00ff 83%, #ff0000 100%)',
+          }}
+        >
+          <span
+            className="pointer-events-none absolute top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_1px_rgba(0,0,0,0.8)]"
+            style={{ left: `${(hue / 360) * 100}%`, backgroundColor: pureHueHex }}
+          />
+        </div>
+        <span className="text-[10px] font-mono tabular-nums text-slate-400 w-8 text-right">
+          {Math.round(hue)}°
+        </span>
+      </div>
+
+      {/* Brightness / Value Bar (Left 0% -> Right 100%) */}
+      <div className="flex items-center gap-2">
+        <span className="text-[10px] font-mono text-slate-400 w-6 shrink-0">V</span>
+        <div
+          onPointerDown={(e) => {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            handleValPointer(e);
+          }}
+          onPointerMove={(e) => {
+            if (e.buttons !== 1 && e.pointerType === 'mouse') return;
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+              handleValPointer(e);
+            }
+          }}
+          className="relative h-3.5 flex-1 rounded-full border border-slate-700 cursor-pointer select-none touch-none"
+          style={{
+            background: `linear-gradient(to right, #000000 0%, ${fullBrightSatHex} 100%)`,
+          }}
+        >
+          <span
+            className="pointer-events-none absolute top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_1px_rgba(0,0,0,0.8)]"
+            style={{ left: `${val * 100}%`, backgroundColor: normalized }}
+          />
+        </div>
+        <span className="text-[10px] font-mono tabular-nums text-slate-400 w-8 text-right">
+          {Math.round(val * 100)}%
+        </span>
+      </div>
+
+      {/* Quick Swatches + Native Picker + Close */}
+      <div className="flex items-center justify-between gap-2 pt-0.5">
+        <div className="flex flex-wrap items-center gap-1">
+          {QUICK_COLOR_SWATCHES.map((sw) => (
+            <button
+              key={sw}
+              type="button"
+              title={sw}
+              onClick={() => onChange(sw)}
+              className={`h-4 w-4 rounded-sm border cursor-pointer transition-transform hover:scale-110 ${
+                normalized.toLowerCase() === sw ? 'border-sky-400 ring-1 ring-sky-400' : 'border-slate-600'
+              }`}
+              style={{ backgroundColor: sw }}
+            />
+          ))}
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <label
+            title="System Picker"
+            className="relative flex h-6 w-6 items-center justify-center rounded border border-slate-700 bg-slate-900 text-slate-300 hover:text-white cursor-pointer overflow-hidden"
+          >
+            <Pipette className="h-3 w-3" />
+            <input
+              type="color"
+              dir="ltr"
+              style={{ direction: 'ltr' }}
+              value={normalized}
+              onInput={(e) => onChange((e.target as HTMLInputElement).value)}
+              onChange={(e) => onChange(e.target.value)}
+              className="absolute inset-0 h-full w-full opacity-0 cursor-pointer"
+            />
+          </label>
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex h-6 w-6 items-center justify-center rounded border border-slate-700 bg-slate-900 text-slate-300 hover:text-white cursor-pointer"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
 
 type InspectorTab = 'style' | 'analysis' | 'overlay' | 'export';
 
@@ -71,6 +306,7 @@ const SliderRow: React.FC<{
       value={value}
       onChange={(e) => onChange(Number(e.target.value))}
       dir="ltr"
+      style={{ direction: 'ltr' }}
       className="w-full h-1.5 bg-slate-800 rounded-lg accent-sky-500 cursor-pointer"
     />
   </div>
@@ -113,49 +349,56 @@ const ColorField: React.FC<{
   placeholder: string;
   onChange: (val: string | null) => void;
 }> = ({ label, value, fallbackHex, placeholder, onChange }) => {
+  const [open, setOpen] = useState(false);
   const pickerHex = normalizeHexColor(value, fallbackHex);
   const hasCustom = Boolean(value && parseColor(value));
   return (
-    <div className="flex items-center justify-between gap-2 text-xs">
-      <span className="text-slate-300">{label}</span>
-      <div className="flex items-center gap-1.5" dir="ltr">
-        <label
-          title={pickerHex}
-          className="relative h-6 w-8 cursor-pointer rounded border border-slate-600 overflow-hidden shrink-0 shadow-inner"
-          style={{ backgroundColor: pickerHex }}
-        >
-          <input
-            type="color"
-            value={pickerHex}
-            onInput={(e) => onChange((e.target as HTMLInputElement).value)}
-            onChange={(e) => onChange(e.target.value)}
-            className="absolute inset-0 h-full w-full opacity-0 cursor-pointer"
-          />
-        </label>
-        <input
-          type="text"
-          value={value || ''}
-          placeholder={hasCustom ? pickerHex : `${placeholder} (${fallbackHex})`}
-          onChange={(e) => {
-            const v = e.target.value.trim();
-            if (v === '') {
-              onChange(null);
-            } else {
-              onChange(v.startsWith('#') || /^[0-9a-fA-F]{3,6}$/.test(v) ? (v.startsWith('#') ? v : `#${v}`) : v);
-            }
-          }}
-          className="w-24 rounded border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] font-mono text-slate-200 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
-        />
-        {value && (
+    <div className="flex flex-col text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-slate-300">{label}</span>
+        <div className="flex items-center gap-1.5" dir="ltr" style={{ direction: 'ltr' }}>
           <button
             type="button"
-            onClick={() => onChange(null)}
-            className="text-slate-500 hover:text-slate-200"
-          >
-            <RotateCcw className="h-3 w-3" />
-          </button>
-        )}
+            title={pickerHex}
+            onClick={() => setOpen((o) => !o)}
+            className={`relative h-6 w-8 cursor-pointer rounded border overflow-hidden shrink-0 shadow-inner transition-colors ${
+              open ? 'border-sky-400 ring-1 ring-sky-400/60' : 'border-slate-600 hover:border-slate-400'
+            }`}
+            style={{ backgroundColor: pickerHex }}
+          />
+          <input
+            type="text"
+            dir="ltr"
+            value={value || ''}
+            placeholder={hasCustom ? pickerHex : `${placeholder} (${fallbackHex})`}
+            onChange={(e) => {
+              const v = e.target.value.trim();
+              if (v === '') {
+                onChange(null);
+              } else {
+                onChange(v.startsWith('#') || /^[0-9a-fA-F]{3,6}$/.test(v) ? (v.startsWith('#') ? v : `#${v}`) : v);
+              }
+            }}
+            className="w-24 rounded border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] font-mono text-slate-200 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+          />
+          {value && (
+            <button
+              type="button"
+              onClick={() => onChange(null)}
+              className="text-slate-500 hover:text-slate-200"
+            >
+              <RotateCcw className="h-3 w-3" />
+            </button>
+          )}
+        </div>
       </div>
+      {open && (
+        <LtrColorPickerDrawer
+          hex={pickerHex}
+          onChange={(nextHex) => onChange(nextHex)}
+          onClose={() => setOpen(false)}
+        />
+      )}
     </div>
   );
 };
@@ -176,6 +419,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [newThemeBg, setNewThemeBg] = useState('#101820');
   const [newThemeMain, setNewThemeMain] = useState('#fee715');
   const [newThemeAccent, setNewThemeAccent] = useState('#ffffff');
+  const [activeThemePicker, setActiveThemePicker] = useState<'bg' | 'main' | 'accent' | null>(null);
 
   const t = UI_TEXT[lang].inspector;
   const eng = ENGINE[config.style];
@@ -954,34 +1198,49 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   <span>{t.addBtn}</span>
                 </button>
               </div>
-              <div className="grid grid-cols-3 gap-2 text-[11px] text-slate-400" dir="ltr">
+              <div className="grid grid-cols-3 gap-2 text-[11px] text-slate-400" dir="ltr" style={{ direction: 'ltr' }}>
                 {(
                   [
-                    ['bg', newThemeBg, setNewThemeBg],
-                    ['main', newThemeMain, setNewThemeMain],
-                    ['accent', newThemeAccent, setNewThemeAccent],
+                    ['bg', newThemeBg],
+                    ['main', newThemeMain],
+                    ['accent', newThemeAccent],
                   ] as const
-                ).map(([lbl, hex, setter]) => (
-                  <label
+                ).map(([lbl, hex]) => (
+                  <button
                     key={lbl}
-                    className="flex items-center justify-between rounded border border-slate-800 bg-slate-900 px-2 py-1.5 cursor-pointer"
+                    type="button"
+                    onClick={() => setActiveThemePicker((cur) => (cur === lbl ? null : lbl))}
+                    className={`flex items-center justify-between rounded border px-2 py-1.5 cursor-pointer transition-colors ${
+                      activeThemePicker === lbl
+                        ? 'border-sky-500 bg-slate-800 text-slate-200'
+                        : 'border-slate-800 bg-slate-900 hover:border-slate-700'
+                    }`}
                   >
                     <span>{lbl}</span>
                     <span
-                      className="relative h-4 w-6 rounded border border-slate-600 overflow-hidden shrink-0"
+                      className="h-4 w-6 rounded border border-slate-600 shrink-0"
                       style={{ backgroundColor: hex }}
-                    >
-                      <input
-                        type="color"
-                        value={hex}
-                        onInput={(e) => setter((e.target as HTMLInputElement).value)}
-                        onChange={(e) => setter(e.target.value)}
-                        className="absolute inset-0 h-full w-full opacity-0 cursor-pointer"
-                      />
-                    </span>
-                  </label>
+                    />
+                  </button>
                 ))}
               </div>
+              {activeThemePicker && (
+                <LtrColorPickerDrawer
+                  hex={
+                    activeThemePicker === 'bg'
+                      ? newThemeBg
+                      : activeThemePicker === 'main'
+                      ? newThemeMain
+                      : newThemeAccent
+                  }
+                  onChange={(nextHex) => {
+                    if (activeThemePicker === 'bg') setNewThemeBg(nextHex);
+                    else if (activeThemePicker === 'main') setNewThemeMain(nextHex);
+                    else setNewThemeAccent(nextHex);
+                  }}
+                  onClose={() => setActiveThemePicker(null)}
+                />
+              )}
               {Object.keys(config.custom_themes || {}).length > 0 && (
                 <div className="flex flex-wrap gap-1.5 pt-1">
                   {Object.entries(config.custom_themes).map(([name, val]) => (
@@ -1511,7 +1770,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
                     <div className="flex items-center justify-between text-xs pt-0.5">
                       <span className="text-slate-300">{t.overlay.textAlign}</span>
-                      <div className="grid grid-cols-4 gap-1">
+                      <div className="grid grid-cols-4 gap-1" dir="ltr" style={{ direction: 'ltr' }}>
                         {(
                           [
                             ['auto', t.overlay.alignAuto],
