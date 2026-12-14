@@ -8,8 +8,11 @@ import {
   parseSize,
 } from '../shared/waveformConfig.ts';
 import { Lang } from '../shared/i18n.ts';
+import { PrecomputedDsp, buildDspCacheKey } from '../shared/waveformDsp.ts';
 import { createRenderContext } from '../shared/waveformRenderer.ts';
+import { computeDspParallel } from './parallelDsp.ts';
 import { buildQuicktimeMovBlob } from './quicktimeMov.ts';
+import type { RenderWorkerChunkRequest, RenderWorkerChunkResponse } from '../workers/renderWorker.ts';
 
 export interface BrowserRenderedFile {
   name: string;
@@ -44,6 +47,116 @@ function canvasToPngBytes(canvas: HTMLCanvasElement): Promise<Uint8Array> {
   });
 }
 
+async function renderFramesParallelPool(
+  nframes: number,
+  samples: Int16Array,
+  sampleRate: number,
+  style: StyleName,
+  config: WaveformConfig,
+  themeName: string,
+  displayName: string,
+  transparent: boolean,
+  format: 'gif' | 'mov',
+  precomputed: PrecomputedDsp,
+  sharedPalette: number[][] | undefined,
+  onProgress: (doneFrames: number) => void
+): Promise<Uint8Array[]> {
+  const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 2 : 2;
+  const poolSize = Math.min(6, Math.max(2, cores), Math.ceil(nframes / 24));
+  const perChunk = Math.ceil(nframes / poolSize);
+
+  return new Promise<Uint8Array[]>((resolve, reject) => {
+    const workers: Worker[] = [];
+    const doneByChunk = new Int32Array(poolSize);
+    const frameChunks = new Array<Uint8Array[]>(poolSize);
+    let finishedChunks = 0;
+    let settled = false;
+    const reqId = Date.now();
+
+    const cleanup = () => {
+      for (const w of workers) {
+        try {
+          w.terminate();
+        } catch {
+          // ignore
+        }
+      }
+      workers.length = 0;
+    };
+
+    const emitProg = () => {
+      let totalDone = 0;
+      for (let i = 0; i < poolSize; i++) totalDone += doneByChunk[i];
+      onProgress(totalDone);
+    };
+
+    for (let c = 0; c < poolSize; c++) {
+      const startFrame = c * perChunk;
+      const endFrame = Math.min(nframes, startFrame + perChunk);
+      const worker = new Worker(new URL('../workers/renderWorker.ts', import.meta.url), {
+        type: 'module',
+      });
+      workers.push(worker);
+
+      worker.onmessage = (ev: MessageEvent<RenderWorkerChunkResponse>) => {
+        if (settled) return;
+        const msg = ev.data;
+        if (msg.type === 'progress') {
+          doneByChunk[msg.chunkIdx] = msg.doneFrames || 0;
+          emitProg();
+          return;
+        }
+        if (msg.type === 'chunkDone' && msg.frames) {
+          doneByChunk[msg.chunkIdx] = endFrame - startFrame;
+          frameChunks[msg.chunkIdx] = msg.frames;
+          finishedChunks++;
+          emitProg();
+          if (finishedChunks === poolSize) {
+            settled = true;
+            cleanup();
+            const merged: Uint8Array[] = [];
+            for (let ci = 0; ci < poolSize; ci++) {
+              for (const f of frameChunks[ci]) merged.push(f);
+            }
+            resolve(merged);
+          }
+          return;
+        }
+        if (msg.type === 'error') {
+          settled = true;
+          cleanup();
+          reject(new Error(msg.error || 'Worker pool failed'));
+        }
+      };
+
+      worker.onerror = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error('Render worker unavailable'));
+      };
+
+      const req: RenderWorkerChunkRequest = {
+        requestId: reqId,
+        chunkIdx: c,
+        startFrame,
+        endFrame,
+        samples,
+        sampleRate,
+        style,
+        config,
+        themeName,
+        displayName,
+        transparent,
+        format,
+        precomputed,
+        sharedPalette,
+      };
+      worker.postMessage(req);
+    }
+  });
+}
+
 export async function renderInBrowserStatic(
   samples: Int16Array,
   sampleRate: number,
@@ -68,7 +181,7 @@ export async function renderInBrowserStatic(
   }
 
   const [W, H] = parseSize(config.size);
-  const analysisCache = new Map<string, any>();
+  const precomputedCache = new Map<string, PrecomputedDsp>();
   const allThemePool = Object.keys(THEMES);
 
   interface Task {
@@ -107,6 +220,9 @@ export async function renderInBrowserStatic(
   const renderedFiles: BrowserRenderedFile[] = [];
   const rawBlobs: Array<{ name: string; blob: Blob }> = [];
   const needZip = tasks.length > 1;
+  const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 1 : 1;
+  const canUseRenderPool =
+    typeof OffscreenCanvas !== 'undefined' && typeof Worker !== 'undefined' && cores > 1;
 
   for (let tIdx = 0; tIdx < tasks.length; tIdx++) {
     const task = tasks[tIdx];
@@ -119,6 +235,26 @@ export async function renderInBrowserStatic(
       effectiveCfg.fps = Math.max(2, Math.min(60, config.fps));
     }
 
+    const dspKey = buildDspCacheKey(stem, task.style, effectiveCfg, W);
+    let precomputed = precomputedCache.get(dspKey);
+    if (!precomputed) {
+      onProgress(
+        Math.min(94, Math.round((tIdx / tasks.length) * 90)),
+        `${task.targetName} (DSP)`
+      );
+      precomputed = await computeDspParallel(
+        samples,
+        sampleRate,
+        task.style,
+        effectiveCfg,
+        W,
+        dspKey,
+        Date.now() + tIdx,
+        () => {}
+      );
+      precomputedCache.set(dspKey, precomputed);
+    }
+
     const rctx = createRenderContext(
       samples,
       sampleRate,
@@ -127,7 +263,8 @@ export async function renderInBrowserStatic(
       task.themeName,
       displayName,
       task.transparent,
-      analysisCache
+      undefined,
+      precomputed
     );
 
     const frameCap = task.format === 'mov' ? 36000 : 60000;
@@ -152,6 +289,14 @@ export async function renderInBrowserStatic(
     }
     const outCtx = rctx.SS > 1 ? outCanvas.getContext('2d', { willReadFrequently: true }) : hiCtx;
     if (!outCtx) throw new Error('Output Canvas 2D context unavailable');
+
+    const updateTaskProgress = (doneFrames: number) => {
+      const share = 1 / tasks.length;
+      const pct = Math.min(95, Math.round((tIdx * share + (doneFrames / rctx.nframes) * share) * 93));
+      onProgress(pct, `${task.targetName} (${tIdx + 1}/${tasks.length})`);
+    };
+
+    const usePoolForTask = canUseRenderPool && !effectiveCfg.text.enabled && rctx.nframes >= 24;
 
     if (task.format === 'gif') {
       const sampleFrames = Array.from(
@@ -199,41 +344,75 @@ export async function renderInBrowserStatic(
       const delayMs = delayCs * 10;
       const repeat = Math.max(0, Math.round(config.loop));
 
-      for (let k = 0; k < rctx.nframes; k++) {
-        rctx.drawFrame(hiCtx, k);
-        if (rctx.SS > 1) {
-          outCtx.clearRect(0, 0, W, H);
-          outCtx.drawImage(hiCanvas, 0, 0, W, H);
+      let indexedFrames: Uint8Array[] | null = null;
+      if (usePoolForTask) {
+        try {
+          indexedFrames = await renderFramesParallelPool(
+            rctx.nframes,
+            samples,
+            sampleRate,
+            task.style,
+            effectiveCfg,
+            task.themeName,
+            displayName,
+            task.transparent,
+            'gif',
+            precomputed,
+            sharedPalette,
+            updateTaskProgress
+          );
+        } catch {
+          indexedFrames = null;
         }
-        const img = outCtx.getImageData(0, 0, W, H);
-        const rgba = new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength);
+      }
 
-        if (task.transparent) {
-          for (let i = 0; i < rgba.length; i += 4) {
-            rgba[i + 3] = rgba[i + 3] < 128 ? 0 : 255;
+      if (indexedFrames) {
+        for (let k = 0; k < indexedFrames.length; k++) {
+          gif.writeFrame(indexedFrames[k], W, H, {
+            palette: k === 0 ? sharedPalette : null,
+            delay: delayMs,
+            repeat: k === 0 ? repeat : -1,
+            transparent: task.transparent,
+            transparentIndex,
+            dispose: task.transparent ? 2 : -1,
+          });
+        }
+        indexedFrames.length = 0;
+      } else {
+        for (let k = 0; k < rctx.nframes; k++) {
+          rctx.drawFrame(hiCtx, k);
+          if (rctx.SS > 1) {
+            outCtx.clearRect(0, 0, W, H);
+            outCtx.drawImage(hiCanvas, 0, 0, W, H);
           }
-        }
+          const img = outCtx.getImageData(0, 0, W, H);
+          const rgba = new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength);
 
-        const index = applyPalette(
-          rgba,
-          sharedPalette,
-          task.transparent ? 'rgba4444' : 'rgb565'
-        );
+          if (task.transparent) {
+            for (let i = 0; i < rgba.length; i += 4) {
+              rgba[i + 3] = rgba[i + 3] < 128 ? 0 : 255;
+            }
+          }
 
-        gif.writeFrame(index, W, H, {
-          palette: k === 0 ? sharedPalette : null,
-          delay: delayMs,
-          repeat: k === 0 ? repeat : -1,
-          transparent: task.transparent,
-          transparentIndex,
-          dispose: task.transparent ? 2 : -1,
-        });
+          const index = applyPalette(
+            rgba,
+            sharedPalette,
+            task.transparent ? 'rgba4444' : 'rgb565'
+          );
 
-        if (k % 3 === 0 || k === rctx.nframes - 1) {
-          const share = 1 / tasks.length;
-          const pct = Math.min(96, Math.round((tIdx * share + ((k + 1) / rctx.nframes) * share) * 94));
-          onProgress(pct, `${task.targetName} (${tIdx + 1}/${tasks.length})`);
-          await new Promise((res) => setTimeout(res, 0));
+          gif.writeFrame(index, W, H, {
+            palette: k === 0 ? sharedPalette : null,
+            delay: delayMs,
+            repeat: k === 0 ? repeat : -1,
+            transparent: task.transparent,
+            transparentIndex,
+            dispose: task.transparent ? 2 : -1,
+          });
+
+          if (k % 24 === 0 || k === rctx.nframes - 1) {
+            updateTaskProgress(k + 1);
+            await new Promise((res) => setTimeout(res, 0));
+          }
         }
       }
 
@@ -257,22 +436,43 @@ export async function renderInBrowserStatic(
         duration: rctx.dur,
       });
     } else {
-      // Zero-copy Blob QuickTime (.mov) PNG-in-MOV + 16-bit PCM ('sowt') muxer
-      const pngFrames: Uint8Array[] = [];
-      for (let k = 0; k < rctx.nframes; k++) {
-        rctx.drawFrame(hiCtx, k);
-        if (rctx.SS > 1) {
-          outCtx.clearRect(0, 0, W, H);
-          outCtx.drawImage(hiCanvas, 0, 0, W, H);
+      let pngFrames: Uint8Array[] | null = null;
+      if (usePoolForTask) {
+        try {
+          pngFrames = await renderFramesParallelPool(
+            rctx.nframes,
+            samples,
+            sampleRate,
+            task.style,
+            effectiveCfg,
+            task.themeName,
+            displayName,
+            task.transparent,
+            'mov',
+            precomputed,
+            undefined,
+            updateTaskProgress
+          );
+        } catch {
+          pngFrames = null;
         }
-        const pngBytes = await canvasToPngBytes(outCanvas);
-        pngFrames.push(pngBytes);
+      }
 
-        if (k % 3 === 0 || k === rctx.nframes - 1) {
-          const share = 1 / tasks.length;
-          const pct = Math.min(95, Math.round((tIdx * share + ((k + 1) / rctx.nframes) * share) * 92));
-          onProgress(pct, `${task.targetName} (${tIdx + 1}/${tasks.length})`);
-          await new Promise((res) => setTimeout(res, 0));
+      if (!pngFrames) {
+        pngFrames = [];
+        for (let k = 0; k < rctx.nframes; k++) {
+          rctx.drawFrame(hiCtx, k);
+          if (rctx.SS > 1) {
+            outCtx.clearRect(0, 0, W, H);
+            outCtx.drawImage(hiCanvas, 0, 0, W, H);
+          }
+          const pngBytes = await canvasToPngBytes(outCanvas);
+          pngFrames.push(pngBytes);
+
+          if (k % 24 === 0 || k === rctx.nframes - 1) {
+            updateTaskProgress(k + 1);
+            await new Promise((res) => setTimeout(res, 0));
+          }
         }
       }
 
@@ -291,7 +491,6 @@ export async function renderInBrowserStatic(
       });
       const movUrl = URL.createObjectURL(movBlob);
 
-      // Middle frame preview image for browsers that don't natively preview QuickTime PNG codec in <video>
       const midPng = pngFrames[Math.min(pngFrames.length - 1, Math.floor(pngFrames.length / 2))];
       const previewUrl = URL.createObjectURL(
         new Blob([new Uint8Array(midPng.buffer as ArrayBuffer, midPng.byteOffset, midPng.byteLength)], {

@@ -10,6 +10,7 @@ import {
   Upload,
   Volume2,
   VolumeX,
+  Zap,
 } from 'lucide-react';
 import {
   ENGINE,
@@ -26,9 +27,9 @@ import {
   styleParams,
 } from '../shared/waveformConfig.ts';
 import { Lang, STYLE_EN, THEME_EN, UI_TEXT } from '../shared/i18n.ts';
-import { PrecomputedDsp, buildDspCacheKey, computeDspForStyle } from '../shared/waveformDsp.ts';
+import { PrecomputedDsp, buildDspCacheKey } from '../shared/waveformDsp.ts';
 import { createRenderContext } from '../shared/waveformRenderer.ts';
-import type { DspWorkerRequest, DspWorkerResponse } from '../workers/dspWorker.ts';
+import { computeDspParallel } from '../utils/parallelDsp.ts';
 import { assetUrl } from '../utils/audioClient.ts';
 
 type StageBackdrop = 'solid' | 'transparent' | 'white';
@@ -84,8 +85,13 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const dspCacheRef = useRef<Map<string, PrecomputedDsp>>(persistentDspCache);
-  const workerRef = useRef<Worker | null>(null);
+  const cancelDspRef = useRef<(() => void) | null>(null);
   const reqIdRef = useRef<number>(0);
+  const preTurboRef = useRef<{
+    precision: WaveformConfig['analysis']['precision'];
+    smooth: number;
+    fps: number;
+  } | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
@@ -122,13 +128,11 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
     setDspError(null);
   }, [mediaKey]);
 
-  // Cleanup worker on unmount
+  // Cleanup active DSP workers on unmount
   useEffect(() => {
     return () => {
-      if (workerRef.current) {
-        workerRef.current.terminate();
-        workerRef.current = null;
-      }
+      cancelDspRef.current?.();
+      cancelDspRef.current = null;
     };
   }, []);
 
@@ -155,7 +159,7 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
 
   const isBuilding = cachedDsp === null && buildingKey === cacheKey;
 
-  // Build missing waveform DSP in a background Web Worker, keeping finished styles cached in memory
+  // Build missing waveform DSP in parallel Web Workers, keeping finished styles cached in memory
   useEffect(() => {
     if (cachedDsp) {
       setBuildingKey((prev) => (prev === cacheKey ? null : prev));
@@ -168,97 +172,49 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
     setBuildingKey(cacheKey);
     const requestId = ++reqIdRef.current;
 
-    // Terminate any superseded worker so the newly chosen style builds immediately
-    if (workerRef.current) {
-      workerRef.current.terminate();
-      workerRef.current = null;
-    }
+    cancelDspRef.current?.();
+    cancelDspRef.current = null;
 
     let cancelled = false;
-    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+    let cancelPool: (() => void) | null = null;
 
-    const finishSuccess = (key: string, result: PrecomputedDsp) => {
-      dspCacheRef.current.set(key, result);
-      if (!cancelled && reqIdRef.current === requestId) {
-        setBuildProgress(100);
-        setBuildingKey(null);
-        setCacheVersion((v) => v + 1);
+    computeDspParallel(
+      samples,
+      sampleRate,
+      config.style,
+      config,
+      W,
+      cacheKey,
+      requestId,
+      (pct) => {
+        if (!cancelled && reqIdRef.current === requestId) {
+          setBuildProgress(Math.max(0, Math.min(99, Math.round(pct))));
+        }
+      },
+      (fn) => {
+        cancelPool = fn;
+        cancelDspRef.current = fn;
       }
-    };
-
-    const runSyncFallback = () => {
-      fallbackTimer = setTimeout(() => {
-        if (cancelled || reqIdRef.current !== requestId) return;
-        try {
-          const result = computeDspForStyle(samples, sampleRate, config.style, config, W, (pct) => {
-            if (!cancelled && reqIdRef.current === requestId) {
-              setBuildProgress(Math.max(0, Math.min(99, Math.round(pct))));
-            }
-          });
-          finishSuccess(cacheKey, result);
-        } catch (err: any) {
-          if (!cancelled && reqIdRef.current === requestId) {
-            setBuildingKey(null);
-            setDspError(err?.message || 'DSP error');
-          }
-        }
-      }, 24);
-    };
-
-    try {
-      const worker = new Worker(new URL('../workers/dspWorker.ts', import.meta.url), {
-        type: 'module',
-      });
-      workerRef.current = worker;
-
-      worker.onmessage = (ev: MessageEvent<DspWorkerResponse>) => {
-        const data = ev.data;
-        if (data.type === 'progress') {
-          if (!cancelled && data.requestId === reqIdRef.current) {
-            setBuildProgress(data.progress);
-          }
-          return;
-        }
-        if (data.type === 'done' && data.result) {
-          dspCacheRef.current.set(data.cacheKey, data.result);
-        }
-        if (cancelled || data.requestId !== reqIdRef.current) return;
-        setBuildingKey(null);
-        if (data.type === 'error' || data.error) {
-          setDspError(data.error || 'DSP error');
-        } else {
+    )
+      .then((result) => {
+        dspCacheRef.current.set(cacheKey, result);
+        if (!cancelled && reqIdRef.current === requestId) {
           setBuildProgress(100);
+          setBuildingKey(null);
           setCacheVersion((v) => v + 1);
         }
-      };
-
-      worker.onerror = () => {
-        if (workerRef.current === worker) {
-          worker.terminate();
-          workerRef.current = null;
-        }
+      })
+      .catch((err: any) => {
+        if (err?.message === 'cancelled') return;
         if (!cancelled && reqIdRef.current === requestId) {
-          runSyncFallback();
+          setBuildingKey(null);
+          setDspError(err?.message || 'DSP error');
         }
-      };
-
-      const req: DspWorkerRequest = {
-        requestId,
-        cacheKey,
-        samples,
-        sampleRate,
-        style: config.style,
-        config,
-        W,
-      };
-      worker.postMessage(req);
-    } catch {
-      runSyncFallback();
-    }
+      });
 
     return () => {
       cancelled = true;
-      if (fallbackTimer) clearTimeout(fallbackTimer);
+      cancelPool?.();
     };
   }, [cacheKey, cachedDsp, samples, sampleRate, config, W]);
 
@@ -491,6 +447,48 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
             <Upload className="h-3.5 w-3.5" />
             <span>{isUploading ? t.uploading : t.uploadBtn}</span>
           </button>
+          {(() => {
+            const isTurbo =
+              config.analysis.precision === 'fast' && config.smooth === 1 && config.fps <= 18;
+            return (
+              <button
+                type="button"
+                title={t.turboHint}
+                onClick={() => {
+                  if (!isTurbo) {
+                    preTurboRef.current = {
+                      precision: config.analysis.precision,
+                      smooth: config.smooth,
+                      fps: config.fps,
+                    };
+                    onChangeConfig((p) => ({
+                      ...p,
+                      analysis: { ...p.analysis, precision: 'fast' },
+                      smooth: 1,
+                      fps: Math.min(p.fps, 18),
+                    }));
+                  } else {
+                    const saved = preTurboRef.current;
+                    preTurboRef.current = null;
+                    onChangeConfig((p) => ({
+                      ...p,
+                      analysis: { ...p.analysis, precision: saved ? saved.precision : null },
+                      smooth: saved ? saved.smooth : 2,
+                      fps: saved ? saved.fps : 25,
+                    }));
+                  }
+                }}
+                className={`flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  isTurbo
+                    ? 'border-amber-400 bg-amber-400/15 text-amber-300'
+                    : 'border-slate-700 bg-slate-800/80 text-slate-300 hover:bg-slate-700 hover:text-white'
+                }`}
+              >
+                <Zap className="h-3.5 w-3.5" />
+                <span>{t.turboLabel}</span>
+              </button>
+            );
+          })()}
           <button
             type="button"
             onClick={onGoToExport}

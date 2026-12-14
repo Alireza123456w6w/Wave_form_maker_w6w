@@ -98,6 +98,8 @@ export const UI_TEXT = {
       cachedLabel: 'آماده در حافظه',
       goToExport: 'رفتن به بخش خروجی و دانلود',
       progressText: (done: number) => `${done}٪ انجام شده · ${Math.max(0, 100 - done)}٪ باقی‌مانده`,
+      turboLabel: 'حالت توربو',
+      turboHint: 'تحلیل سریع + نرمی ۱ + فریم ۱۸ برای حداکثر سرعت',
     },
     inspector: {
       tabs: {
@@ -354,6 +356,8 @@ export const UI_TEXT = {
       dlZip: 'دانلود ZIP آماده گیت‌هاب',
       packing: 'در حال بسته‌بندی...',
       gitTitle: 'دستورهای انتشار در مخزن جدید GitHub',
+      localServerTitle: 'اجرای پرسرعت روی سیستم شخصی (سرور Node.js + FFmpeg)',
+      localServerDesc: 'برای فایل‌های بسیار سنگین و رندر چندبرابر سریع‌تر ویدیو و گیف با قدرت کامل CPU، پروژه را روی سیستم خودتان با Node.js و FFmpeg اجرا کنید:',
       copyGit: 'کپی دستورها',
       copied: 'کپی شد',
       sec1Title: '۱) خروجی‌های هر فایل',
@@ -438,6 +442,8 @@ export const UI_TEXT = {
       cachedLabel: 'Cached',
       goToExport: 'Go to Export & Download',
       progressText: (done: number) => `${done}% done · ${Math.max(0, 100 - done)}% remaining`,
+      turboLabel: 'Turbo Speed',
+      turboHint: 'Fast FFT + Smooth 1 + 18 FPS for maximum speed',
     },
     inspector: {
       tabs: {
@@ -694,6 +700,8 @@ export const UI_TEXT = {
       dlZip: 'Download GitHub ZIP',
       packing: 'Packaging...',
       gitTitle: 'Commands to Push to a New GitHub Repository',
+      localServerTitle: 'High-Speed Local Run (Node.js + FFmpeg Server)',
+      localServerDesc: 'For massive media files and multi-core FFmpeg encoding several times faster than browser mode, run the included Node.js server locally:',
       copyGit: 'Copy Commands',
       copied: 'Copied',
       sec1Title: '1) Generated Files Per Track',

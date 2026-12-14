@@ -78,8 +78,9 @@ export interface TierSpec {
   xover: number;
 }
 
-export const TIERS: Record<'fast' | 'high' | 'ultra', TierSpec> = {
+export const TIERS: Record<'fast' | 'medium' | 'high' | 'ultra', TierSpec> = {
   fast: { sr: 16000, winN: 1024, osf: 1, bassN: 0, xover: 0 },
+  medium: { sr: 24000, winN: 1024, osf: 2, bassN: 0, xover: 0 },
   high: { sr: 32000, winN: 2048, osf: 2, bassN: 4096, xover: 250 },
   ultra: { sr: 44100, winN: 2048, osf: 2, bassN: 8192, xover: 300 },
 };
@@ -712,9 +713,12 @@ export function parseSize(s: string): [number, number] {
   return [w, h];
 }
 
-export function getTierSpec(precision: PrecisionTierName): TierSpec {
+export function getTierSpec(precision: PrecisionTierName, durationSec?: number): TierSpec {
   if (precision === 'ultra') return TIERS.ultra;
   if (precision === 'fast') return TIERS.fast;
+  if (precision === 'high') return TIERS.high;
+  if (durationSec !== undefined && durationSec > 60) return TIERS.fast;
+  if (durationSec !== undefined && durationSec > 20) return TIERS.medium;
   return TIERS.high;
 }
 

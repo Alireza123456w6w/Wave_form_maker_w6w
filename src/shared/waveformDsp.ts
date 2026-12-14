@@ -96,15 +96,15 @@ function createFftWorkspace(N: number) {
     }
     rev[i] = r;
   }
-  const cosTable = new Float64Array(N / 2);
-  const sinTable = new Float64Array(N / 2);
+  const cosTable = new Float32Array(N / 2);
+  const sinTable = new Float32Array(N / 2);
   for (let k = 0; k < N / 2; k++) {
     const ang = (-2 * Math.PI * k) / N;
     cosTable[k] = Math.cos(ang);
     sinTable[k] = Math.sin(ang);
   }
-  const re = new Float64Array(N);
-  const im = new Float64Array(N);
+  const re = new Float32Array(N);
+  const im = new Float32Array(N);
 
   function compute() {
     for (let size = 2; size <= N; size <<= 1) {
@@ -259,17 +259,25 @@ function frameRefs(rows: ArrayLike<number>[], fps: number, dynamics: number, gre
   return out;
 }
 
-export function spectrumLevels(
+export function computeSpectrumRawChunk(
   samples: Int16Array,
   sr: number,
+  startFrame: number,
+  endFrame: number,
   nframes: number,
   fps: number,
   an: AnalysisConfig,
   n: number,
   tierOverride?: TierSpec,
   onProgress?: (pct: number) => void
-): Float32Array[] {
-  const tier = tierOverride || getTierSpec(an.precision);
+): Float32Array {
+  const s0 = Math.max(0, startFrame);
+  const e0 = Math.min(nframes, endFrame);
+  const chunkCount = Math.max(0, e0 - s0);
+  const flat = new Float32Array(chunkCount * n);
+  if (chunkCount === 0) return flat;
+
+  const tier = tierOverride || getTierSpec(an.precision, nframes / fps);
   const winN = an.fft_size || tier.winN;
   const osf = tier.osf;
   const bassN = tier.bassN;
@@ -281,9 +289,7 @@ export function spectrumLevels(
     wins.push({ res: 1, nw: bassN, nfft: bassN * osf });
   }
 
-  const raw: Float32Array[] = Array.from({ length: nframes }, () => new Float32Array(n));
   const L = samples.length;
-
   const activeWins = wins.filter(({ res }) => {
     for (let i = 0; i < n; i++) {
       if (plan[i].res === res) return true;
@@ -300,17 +306,19 @@ export function spectrumLevels(
     }
     if (!cols.length) continue;
 
-    const win = new Float64Array(nw);
+    const win = new Float32Array(nw);
     for (let i = 0; i < nw; i++) {
       win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / nw);
     }
     const norm = (nw / 4.0) * 32768.0;
     const nb = nfft >> 1;
     const ws = createFftWorkspace(nfft);
-    const magsA = new Float64Array(nb);
-    const magsB = new Float64Array(nb);
+    const magsA = new Float32Array(nb);
+    const magsB = new Float32Array(nb);
+    const bufA = new Float32Array(nw);
+    const bufB = new Float32Array(nw);
 
-    const readWindowed = (frameIdx: number, outArr: Float64Array) => {
+    const readWindowed = (frameIdx: number, outArr: Float32Array) => {
       const c = Math.floor(((frameIdx + 0.5) / fps) * sr);
       const a = c - (nw >> 1);
       for (let i = 0; i < nw; i++) {
@@ -319,11 +327,8 @@ export function spectrumLevels(
       }
     };
 
-    const bufA = new Float64Array(nw);
-    const bufB = new Float64Array(nw);
-
-    const extractBands = (mags: Float64Array, frameIdx: number) => {
-      const row = raw[frameIdx];
+    const extractBands = (mags: Float32Array, localIdx: number) => {
+      const baseOff = localIdx * n;
       for (let ci = 0; ci < cols.length; ci++) {
         const i = cols[ci];
         const { lo, hi, pos, tilt } = plan[i];
@@ -341,14 +346,15 @@ export function spectrumLevels(
           for (let b = lo; b < hi; b++) sum += mags[b];
           v = sum / (hi - lo);
         }
-        row[i] = (v * tilt) / norm;
+        flat[baseOff + i] = (v * tilt) / norm;
       }
     };
 
-    const reportEvery = Math.max(2, Math.floor(nframes / 82));
-    for (let k = 0; k < nframes; k += 2) {
+    const reportEvery = Math.max(2, Math.floor(chunkCount / 40));
+    for (let local = 0; local < chunkCount; local += 2) {
+      const k = s0 + local;
       readWindowed(k, bufA);
-      if (k + 1 < nframes) {
+      if (local + 1 < chunkCount) {
         readWindowed(k + 1, bufB);
       } else {
         bufB.fill(0);
@@ -370,20 +376,30 @@ export function spectrumLevels(
         const ai = (zi + zni) * 0.5;
         const br = (zr - znr) * 0.5;
         const bi = (zi - zni) * 0.5;
-        magsA[j] = Math.sqrt(ar * ar + ai * ai);
-        magsB[j] = Math.sqrt(br * br + bi * bi);
+        magsA[j] = Math.hypot(ar, ai);
+        magsB[j] = Math.hypot(br, bi);
       }
-      extractBands(magsA, k);
-      if (k + 1 < nframes) extractBands(magsB, k + 1);
+      extractBands(magsA, local);
+      if (local + 1 < chunkCount) extractBands(magsB, local + 1);
 
-      if (onProgress && (k % reportEvery < 2 || k + 2 >= nframes)) {
-        const passFrac = Math.min(1, (k + 2) / nframes);
-        const overall = ((passIdx + passFrac) / totalPasses) * 84;
+      if (onProgress && (local % reportEvery < 2 || local + 2 >= chunkCount)) {
+        const passFrac = Math.min(1, (local + 2) / chunkCount);
+        const overall = ((passIdx + passFrac) / totalPasses) * 100;
         onProgress(Math.round(overall));
       }
     }
   }
+  return flat;
+}
 
+export function finalizeSpectrumLevels(
+  raw: Float32Array[],
+  fps: number,
+  an: AnalysisConfig,
+  n: number,
+  onProgress?: (pct: number) => void
+): Float32Array[] {
+  const nframes = raw.length;
   onProgress?.(86);
 
   if (an.balance > 0) {
@@ -470,6 +486,35 @@ export function spectrumLevels(
   smoothLevels(raw, fps, an.attack_ms, an.release_ms);
   onProgress?.(100);
   return raw;
+}
+
+export function spectrumLevels(
+  samples: Int16Array,
+  sr: number,
+  nframes: number,
+  fps: number,
+  an: AnalysisConfig,
+  n: number,
+  tierOverride?: TierSpec,
+  onProgress?: (pct: number) => void
+): Float32Array[] {
+  const flat = computeSpectrumRawChunk(
+    samples,
+    sr,
+    0,
+    nframes,
+    nframes,
+    fps,
+    an,
+    n,
+    tierOverride,
+    onProgress ? (p) => onProgress(Math.round(p * 0.84)) : undefined
+  );
+  const raw: Float32Array[] = new Array(nframes);
+  for (let k = 0; k < nframes; k++) {
+    raw[k] = flat.subarray(k * n, (k + 1) * n);
+  }
+  return finalizeSpectrumLevels(raw, fps, an, n, onProgress);
 }
 
 export function rmsLevels(
@@ -603,18 +648,18 @@ export function computeDspForStyle(
 
   if (eng === 'fence') {
     const n = Math.max(4, Math.round(vis.count));
-    const levels = spectrumLevels(samples, sr, nframes, fps, an, n, getTierSpec(an.precision), onProgress);
+    const levels = spectrumLevels(samples, sr, nframes, fps, an, n, getTierSpec(an.precision, dur), onProgress);
     return { levels };
   }
   if (eng === 'radial') {
     const n = Math.max(8, Math.round(vis.count));
     const nb = vis.mirror ? Math.ceil(n / 2) : n;
-    const levels = spectrumLevels(samples, sr, nframes, fps, an, nb, getTierSpec(an.precision), onProgress);
+    const levels = spectrumLevels(samples, sr, nframes, fps, an, nb, getTierSpec(an.precision, dur), onProgress);
     return { levels };
   }
   if (eng === 'area') {
     const n = Math.max(8, Math.round(vis.count));
-    const levels = spectrumLevels(samples, sr, nframes, fps, an, n, getTierSpec(an.precision), onProgress);
+    const levels = spectrumLevels(samples, sr, nframes, fps, an, n, getTierSpec(an.precision, dur), onProgress);
     return { levels };
   }
   if (eng === 'siri') {

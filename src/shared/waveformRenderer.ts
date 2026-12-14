@@ -216,7 +216,7 @@ export function createRenderContext(
     }
     const key = `spec:${n}:${fps.toFixed(3)}:${nframes}:${JSON.stringify(an)}`;
     if (!cache.has(key)) {
-      cache.set(key, spectrumLevels(samples, sr, nframes, fps, an, n, getTierSpec(an.precision)));
+      cache.set(key, spectrumLevels(samples, sr, nframes, fps, an, n, getTierSpec(an.precision, dur)));
     }
     return cache.get(key);
   };

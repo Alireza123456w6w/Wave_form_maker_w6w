@@ -17,6 +17,7 @@ interface DocsAndGithubViewProps {
 export const DocsAndGithubView: React.FC<DocsAndGithubViewProps> = ({ lang, config }) => {
   const [downloadingZip, setDownloadingZip] = useState(false);
   const [copiedGit, setCopiedGit] = useState(false);
+  const [copiedServer, setCopiedServer] = useState(false);
   const t = UI_TEXT[lang].docs;
 
   const handleDownloadGithubZip = async () => {
@@ -70,10 +71,23 @@ npm install --legacy-peer-deps
 npm run build
 # Live GitHub Pages: ${GITHUB_PAGES_URL}`;
 
+  const localServerCommands = `git clone ${GITHUB_REPO_URL}.git
+cd Wave_form_maker_w6w
+npm install --legacy-peer-deps
+# Make sure FFmpeg is installed (apt/brew/winget install ffmpeg)
+npm run dev
+# Opens http://localhost:3000 with full multi-core FFmpeg speed`;
+
   const copyGit = async () => {
     await navigator.clipboard.writeText(gitCommands);
     setCopiedGit(true);
     setTimeout(() => setCopiedGit(false), 1800);
+  };
+
+  const copyServer = async () => {
+    await navigator.clipboard.writeText(localServerCommands);
+    setCopiedServer(true);
+    setTimeout(() => setCopiedServer(false), 1800);
   };
 
   return (
@@ -173,6 +187,27 @@ npm run build
           </div>
           <pre dir="ltr" className="w-full max-w-full text-xs font-mono text-slate-300 overflow-x-auto leading-6">
             {gitCommands}
+          </pre>
+        </div>
+
+        <div className="min-w-0 rounded-lg border border-sky-500/30 bg-[#0b0e14] p-3.5 sm:p-4 overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+            <div className="flex items-center gap-2 text-xs font-semibold text-sky-300 min-w-0">
+              <Terminal className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+              <span className="truncate">{t.localServerTitle}</span>
+            </div>
+            <button
+              type="button"
+              onClick={copyServer}
+              className="flex items-center gap-1 text-xs text-sky-400 hover:text-sky-300 cursor-pointer shrink-0"
+            >
+              {copiedServer ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+              <span>{copiedServer ? t.copied : t.copyGit}</span>
+            </button>
+          </div>
+          <p className="text-[11px] text-slate-400 mb-2 leading-5">{t.localServerDesc}</p>
+          <pre dir="ltr" className="w-full max-w-full text-xs font-mono text-slate-300 overflow-x-auto leading-6">
+            {localServerCommands}
           </pre>
         </div>
       </div>

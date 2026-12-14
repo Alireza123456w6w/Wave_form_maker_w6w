@@ -146,7 +146,7 @@ function runFfmpegSimple(args: string[]): Promise<void> {
 }
 
 function decodePcmAudioAsync(filePath: string, sr: number, start: number, seconds: number): Promise<Int16Array> {
-  const args = ['-v', 'error', '-nostdin'];
+  const args = ['-v', 'error', '-nostdin', '-threads', '0'];
   if (start > 0) args.push('-ss', String(start));
   args.push('-i', filePath);
   if (seconds > 0) args.push('-t', String(seconds));
@@ -289,7 +289,7 @@ async function runFfmpegFramePipe(
           const ok = proc.stdin.write(raw);
           if (!ok) {
             await new Promise<void>((res) => proc.stdin.once('drain', () => res()));
-          } else if (k % 120 === 0) {
+          } else if (k % 240 === 0) {
             await new Promise<void>((res) => setImmediate(() => res()));
           }
           if (k % reportEvery === 0 || k === nframes - 1) onProgress(k + 1);
@@ -328,10 +328,16 @@ async function executeRenderJob(
     fs.mkdirSync(tmpDir, { recursive: true });
 
     const precision = cfg.analysis.precision || 'auto';
-    const tier = getTierSpec(precision);
-    const sr = tier.sr;
     const start = Math.max(0, Number(cfg.start) || 0);
     const seconds = Math.max(0, Number(cfg.seconds) || 0);
+    const estDur =
+      seconds > 0
+        ? seconds
+        : uploadRec?.duration
+        ? Math.max(0, uploadRec.duration - start)
+        : 4.0;
+    const tier = getTierSpec(precision, estDur);
+    const sr = tier.sr;
 
     let samples: Int16Array;
     let displayName: string;
@@ -464,6 +470,8 @@ async function executeRenderJob(
           '-v',
           'error',
           '-nostdin',
+          '-threads',
+          '0',
           '-y',
           '-f',
           'rawvideo',
@@ -497,6 +505,8 @@ async function executeRenderJob(
           '-v',
           'error',
           '-nostdin',
+          '-threads',
+          '0',
           '-y',
           '-f',
           'rawvideo',
@@ -522,7 +532,7 @@ async function executeRenderJob(
             ffArgs.push('-c:v', 'qtrle', '-pix_fmt', 'argb');
           }
         } else {
-          ffArgs.push('-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '16', '-preset', 'medium');
+          ffArgs.push('-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '16', '-preset', 'veryfast');
         }
         ffArgs.push('-map', '0:v:0');
         if (withAudio) {
@@ -631,6 +641,8 @@ async function startServer() {
             '-v',
             'error',
             '-nostdin',
+            '-threads',
+            '0',
             '-y',
             '-i',
             req.file.path,
